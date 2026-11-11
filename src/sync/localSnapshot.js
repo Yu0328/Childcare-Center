@@ -103,6 +103,12 @@ export async function applyRemoteRecord({ store, uid, payload }, snapshot) {
     ? undefined
     : await withReadablePhotos(await runRequest(store, 'readonly', objectStore => objectStore.get(existingId)));
 
+  // Edited here since the snapshot was read (a save landing mid-sync): writing the cloud version
+  // now would silently drop that edit, and the base written afterwards would hide it for good.
+  // Left for the next sync, which sees it as a both-sides change and merges it properly.
+  const inSnapshot = snapshot.records.get(uid);
+  if (existing && inSnapshot && existing.updatedAt !== inSnapshot.record.updatedAt) return 'deferred';
+
   const record = deserializeRecord(store, payload, idOf, existing && existing.photos);
   if (record === null) return 'deferred';
 

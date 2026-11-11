@@ -137,6 +137,19 @@ describe('applyRemoteRecord', () => {
     expect(children).toHaveLength(1);
     expect(children[0]).toMatchObject({ id: child.id, name: '改過的名字' });
   });
+
+  it('快照讀完後本機又改過這筆（老師在同步中按了儲存）就延後，不用雲端版本蓋掉剛存的修改', async () => {
+    const child = await addChild({ name: '測試童', birthDate: '2024-01-01' });
+    const snapshot = await readLocalSnapshot();
+    await new Promise(resolve => setTimeout(resolve, 2)); // 讓 updatedAt 一定不同
+    await putRecord('children', { ...child, name: '剛存的' });
+
+    expect(await applyRemoteRecord({
+      store: 'children', uid: child.uid,
+      payload: { uid: child.uid, name: '雲端的', birthDate: '2024-01-01', updatedAt: 'T2' },
+    }, snapshot)).toBe('deferred');
+    expect((await listChildren())[0].name).toBe('剛存的');
+  });
 });
 
 describe('deleteLocalByUid / adoptUid', () => {
