@@ -1,4 +1,5 @@
 import JSZip from 'jszip';
+import { decodeXmlText } from './xmlText.js';
 import { DOMAINS, INDICATOR_CODE_PATTERN_SOURCE, getIndicator, normalizeIndicatorCode } from '../data/indicators.js';
 
 function cellsForRow(rowXml) {
@@ -14,7 +15,7 @@ function paragraphsOf(cellXml) {
 }
 
 function textOf(fragmentXml) {
-  return [...fragmentXml.matchAll(/<w:t[^>]*>([^<]*)<\/w:t>/g)].map(m => m[1]).join('').trim();
+  return [...fragmentXml.matchAll(/<w:t[^>]*>([^<]*)<\/w:t>/g)].map(m => decodeXmlText(m[1])).join('').trim();
 }
 
 // A typed multi-line value is one paragraph per line (see docxShared.js textParagraphs).
@@ -31,7 +32,7 @@ function linesOf(paragraphXmls) {
 // doesn't run together into one unparseable blob. Mirrors parseRecordBlocks' paragraph-splitting.
 function paragraphJoinedText(xml) {
   return [...xml.matchAll(/<w:p\b[\s\S]*?<\/w:p>/g)]
-    .map(p => [...p[0].matchAll(/<w:t[^>]*>([^<]*)<\/w:t>/g)].map(m => m[1]).join(''))
+    .map(p => [...p[0].matchAll(/<w:t[^>]*>([^<]*)<\/w:t>/g)].map(m => decodeXmlText(m[1])).join(''))
     .join(' ')
     .trim();
 }
@@ -45,7 +46,7 @@ function paragraphJoinedText(xml) {
 // everything after it — including, potentially, the 幼兒姓名 info itself. Kept as a fallback below
 // for exactly that case.
 function flatJoinedText(xml) {
-  return [...xml.matchAll(/<w:t[^>]*>([^<]*)<\/w:t>/g)].map(m => m[1]).join(' ');
+  return [...xml.matchAll(/<w:t[^>]*>([^<]*)<\/w:t>/g)].map(m => decodeXmlText(m[1])).join(' ');
 }
 
 // A cell continues a vertical merge if it carries a bare <w:vMerge/> (the shorthand real Word
@@ -200,9 +201,9 @@ export function parseRecordBlocks(tableXml) {
     const contentRow = rows[i + 1];
     if (!contentRow) break;
 
-    const label = [...headerRow.matchAll(/<w:t[^>]*>([^<]*)<\/w:t>/g)].map(m => m[1]).join('').trim();
+    const label = [...headerRow.matchAll(/<w:t[^>]*>([^<]*)<\/w:t>/g)].map(m => decodeXmlText(m[1])).join('').trim();
     const paragraphs = [...contentRow.matchAll(/<w:p\b[\s\S]*?<\/w:p>/g)].map(p =>
-      [...p[0].matchAll(/<w:t[^>]*>([^<]*)<\/w:t>/g)].map(m => m[1]).join('')
+      [...p[0].matchAll(/<w:t[^>]*>([^<]*)<\/w:t>/g)].map(m => decodeXmlText(m[1])).join('')
     );
     const rawText = paragraphs.join('\n').trim();
 

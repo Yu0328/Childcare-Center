@@ -6,6 +6,27 @@ import {
   extractHighlightPhotoGroups,
   parseParentReportDocxImport,
 } from '../src/import/parentReportDocxImport.js';
+import { generateParentReportDocxBlob } from '../src/export/parentReportDocxExport.js';
+
+describe('parseParentReportDocxImport (round-trip against our own generateParentReportDocxBlob)', () => {
+  it('活動名稱、說明、發展紀錄、行為觀察裡的 & < > " 匯出再匯入一字不差', async () => {
+    const text = '體溫<38度 & 食慾"好" >一般';
+    const blob = await generateParentReportDocxBlob({
+      child: { name: '測試寶寶', birthDate: '2024-11-01' },
+      report: { tier: 'Ⅳ', period: '115年01月' },
+      coursePlanEntries: [{ id: 1, indicatorCode: 'Ⅳ-1-1', activityName: '走路&跑步', indicatorText: '' }],
+      courseOccurrencesByEntryId: { 1: [{ date: '2026-01-07', status: 'developed', absent: false, courseChanged: false, note: text }] },
+      developmentRecordEntries: [{ reportId: 1, domain: 1, courseEntryIds: [1], narrative: text }],
+      behaviorObservations: [{ title: 'A&B', narrative: text }],
+      highlightEntries: [],
+    });
+    const parsed = await parseParentReportDocxImport(blob);
+    expect(parsed.coursePlanEntries[0].activityName).toBe('走路&跑步');
+    expect(parsed.coursePlanEntries[0].occurrences[0].note).toBe(text);
+    expect(parsed.developmentRecordBlocks[0].narrative).toBe(text);
+    expect(parsed.behaviorObservations[0]).toEqual({ title: 'A&B', narrative: text });
+  });
+});
 
 const FIXTURE_XML = `
 <w:tbl>

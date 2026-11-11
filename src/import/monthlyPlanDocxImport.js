@@ -1,8 +1,9 @@
 import JSZip from 'jszip';
+import { decodeXmlText } from './xmlText.js';
 import { TIERS, INDICATOR_CODE_PATTERN_SOURCE, normalizeIndicatorCode, getIndicator, unresolvedIndicatorWarning } from '../data/indicators.js';
 
 function flatJoinedText(xml) {
-  return [...xml.matchAll(/<w:t[^>]*>([^<]*)<\/w:t>/g)].map(m => m[1]).join('');
+  return [...xml.matchAll(/<w:t[^>]*>([^<]*)<\/w:t>/g)].map(m => decodeXmlText(m[1])).join('');
 }
 
 // "畫" is optional: a real legacy file (西瓜班-01月計畫.docx) has the title paragraph itself
@@ -29,7 +30,7 @@ export async function extractTitleText(zip, documentXml) {
 
 function extractCellParagraphTexts(cellXml) {
   return [...cellXml.matchAll(/<w:p\b[\s\S]*?<\/w:p>/g)].map(m =>
-    [...m[0].matchAll(/<w:t[^>]*>([^<]*)<\/w:t>/g)].map(t => t[1]).join('')
+    [...m[0].matchAll(/<w:t[^>]*>([^<]*)<\/w:t>/g)].map(t => decodeXmlText(t[1])).join('')
   );
 }
 
@@ -111,7 +112,7 @@ function extractRuns(xml) {
     const runXml = m[1];
     const rPr = /<w:rPr>([\s\S]*?)<\/w:rPr>/.exec(runXml)?.[1] || '';
     return {
-      text: [...runXml.matchAll(/<w:t[^>]*>([^<]*)<\/w:t>/g)].map(t => t[1]).join(''),
+      text: [...runXml.matchAll(/<w:t[^>]*>([^<]*)<\/w:t>/g)].map(t => decodeXmlText(t[1])).join(''),
       startsLine: /<w:br\b/.test(runXml),
       hasStrike: /<w:strike\s*\/>/.test(rPr),
       hasRedColor: /<w:color\b[^>]*w:val="FF0000"/i.test(rPr),
@@ -187,7 +188,7 @@ function stripNoise(text) {
 }
 
 export function parseLegacyDayCellItems(dateCellXml, contentCellXml) {
-  const dateText = [...dateCellXml.matchAll(/<w:t[^>]*>([^<]*)<\/w:t>/g)].map(m => m[1]).join('');
+  const dateText = [...dateCellXml.matchAll(/<w:t[^>]*>([^<]*)<\/w:t>/g)].map(m => decodeXmlText(m[1])).join('');
   const dateMarkerMatch = ABSENT_MARKER_ON_DATE.exec(dateText);
 
   const paragraphs = [...contentCellXml.matchAll(/<w:p\b[\s\S]*?<\/w:p>/g)]

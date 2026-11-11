@@ -57,6 +57,19 @@ describe('parseMonthlyPlanDocxImport (round-trip against our own generateMonthly
     expect(zhangOverrides).toEqual([{ weekIndex: 1, weekday: 1, itemIndex: 1, notAchieved: false, replaced: true, replacementText: '請假' }]);
   });
 
+  it('活動名稱、指標內容、替代活動裡的 & < > " 匯出再匯入一字不差', async () => {
+    const plan = { id: 1, period: '115年06月', childIds: [10], childTiers: { 10: 'Ⅴ' } };
+    const children = [{ id: 10, name: '趙萬竑', birthDate: '2024-07-01' }];
+    const slots = [{ id: 100, planId: 1, tier: 'Ⅴ', weekIndex: 1, weekday: 1 }];
+    const itemsBySlotId = { 100: [{ id: 1000, slotId: 100, indicatorCode: 'Ⅴ-4-3', activityName: '分類<遊戲>', indicatorText: '依"形狀" & 顏色' }] };
+    const overrides = [{ id: 1, planId: 1, childId: 10, itemId: 1000, notAchieved: false, replaced: true, replacementText: '請假&補課' }];
+    const blob = await generateMonthlyPlanDocxBlob({ plan, children, slots, itemsBySlotId, overrides });
+    const parsed = await parseMonthlyPlanDocxImport(new Uint8Array(await blob.arrayBuffer()));
+    expect(parsed.children[0].name).toBe('趙萬竑');
+    expect(parsed.slotsByTier['Ⅴ'][0].items).toEqual([{ indicatorCode: 'Ⅴ-4-3', activityName: '分類<遊戲>', indicatorText: '依"形狀" & 顏色' }]);
+    expect(parsed.children[0].overrides[0].replacementText).toBe('請假&補課');
+  });
+
   it('round-trips a free activity item and a tier-Ⅵ item with no activity name', async () => {
     const plan = { id: 1, period: '115年06月', childIds: [10], childTiers: { 10: 'Ⅵ' } };
     const children = [{ id: 10, name: '測試寶寶', birthDate: '2023-01-01' }];

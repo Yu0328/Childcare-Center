@@ -37,6 +37,19 @@ describe('parseDocxImport (round-trip against our own generateDocxBlob)', () => 
     expect(ivOneTwo).toMatchObject({ date: '2026-01-07', status: 'developing', note: '仍在練習中' });
   });
 
+  it('備註和姓名裡的 & < > " 匯出再匯入一字不差（Word 內部存成 &amp; 等代號）', async () => {
+    const note = '體溫<38度 & 食慾"好" >一般';
+    const blob = await generateDocxBlob({
+      child: { name: '測試&寶寶', birthDate: '2024-11-01' },
+      form: { tier: 'Ⅳ', period: '115年01月' },
+      indicators: getIndicatorsForTier('Ⅳ'),
+      entries: [{ indicatorCode: 'Ⅳ-1-1', date: '2026-01-07', status: 'developed', note }],
+    });
+    const parsed = await parseDocxImport(blob);
+    expect(parsed.child.name).toBe('測試&寶寶');
+    expect(parsed.entries[0].note).toBe(note);
+  });
+
   it('does not import indicators with no recorded entries (blank placeholder rows)', async () => {
     const indicators = getIndicatorsForTier('Ⅳ');
     const blob = await generateDocxBlob({
