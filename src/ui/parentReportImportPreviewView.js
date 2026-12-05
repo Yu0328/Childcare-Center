@@ -1,3 +1,4 @@
+import { findExistingChild } from '../domain/findExistingChild.js';
 import { compressImage } from '../media/imagePreprocess.js';
 import { addChild, listChildren } from '../storage/db.js';
 import {
@@ -158,7 +159,7 @@ export function renderParentReportImportPreviewView(container, { parsed, onCance
     try {
       // Match on name+birthDate so re-importing a docx for a child already in the system adds
       // this report to their existing record instead of creating a duplicate child.
-      const existingChild = (await listChildren()).find(c => c.name === name && c.birthDate === birthDate);
+      const existingChild = findExistingChild(await listChildren(), { name, birthDate });
       const child = existingChild ?? (await addChild({ name, birthDate }));
       const report = await addParentReport({ childId: child.id, tier, period, isNew: true });
 

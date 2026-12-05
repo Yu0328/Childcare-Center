@@ -1,3 +1,4 @@
+import { findExistingChild } from '../domain/findExistingChild.js';
 import { addChild, listChildren, addForm, addEntry } from '../storage/db.js';
 import { TIERS } from '../data/indicators.js';
 import { toRocDate } from '../export/docxShared.js';
@@ -138,7 +139,7 @@ export function renderImportPreviewView(container, { parsed, onCancel, onImporte
     try {
       // Match on name+birthDate so re-importing a docx for a child already in the system adds
       // this form to their existing record instead of creating a duplicate child.
-      const existingChild = (await listChildren()).find(c => c.name === name && c.birthDate === birthDate);
+      const existingChild = findExistingChild(await listChildren(), { name, birthDate });
       const child = existingChild ?? (await addChild({ name, birthDate }));
 
       // An entry's own indicator code can belong to an earlier tier than the document's overall
