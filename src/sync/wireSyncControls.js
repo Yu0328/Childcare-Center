@@ -2,13 +2,14 @@
 import { setWriteListener, activeDbName, setActiveDbName } from '../storage/dbCore.js';
 import {
   initAccounts, currentIdentity, dbForIdentity, useGuest, claimAccount, accountForDb,
-  guestDecision, declineGuest, adoptGuest, clearAccount, otherAccounts,
+  guestDecision, declineGuest, adoptGuest, clearAccount, otherAccounts, ACCOUNTS_KEY,
 } from '../storage/accounts.js';
+import { readSyncFolderId } from '../storage/syncStateDb.js';
 import { countUnsynced, guestSummary } from './unsynced.js';
-import { askChoice } from '../ui/accountPrompts.js';
+import { askChoice, showBusy } from '../ui/accountPrompts.js';
 import { isAtHome } from '../app.js';
 import {
-  createGoogleAuth, readSyncMode, writeSyncMode, clearSyncMode, readDisplayName, isOffline, SYNC_NAME_KEY,
+  createGoogleAuth, readSyncMode, writeSyncMode, clearSyncMode, isOffline, SYNC_NAME_KEY,
 } from './googleAuth.js';
 import { createDriveClient } from './driveClient.js';
 import { createSyncEngine } from './syncEngine.js';
@@ -32,6 +33,7 @@ export function wireSyncControls({
   wireInstall,
   reload = () => location.reload(),
   ask = askChoice,
+  busy = showBusy,
 }) {
   const auth = createAuth({ clientId });
   let syncSub = null;
@@ -47,6 +49,8 @@ export function wireSyncControls({
   // True once the app has been drawn: from then on, changing database means reloading the page.
   let entered = false;
   let flowRunning = false;
+  // Whose data this tab has open ('guest', 'pending' or a sub); another tab re-pointing that database makes it stale.
+  let tabIdentity = null;
   let expiryPromptOpen = false;
   // The only triggers otherwise are a local write, a tab regaining foreground, and coming back
   // online — a tab left open and focused the whole time (exactly how a desk computer tends to
@@ -72,7 +76,8 @@ export function wireSyncControls({
   function paintHeader(mode) {
     header = renderSyncHeader(syncSlot, {
       mode,
-      name: readDisplayName(),
+      // This tab's account's own name: the device-wide last name may be another tab's account.
+      name: accountForDb(activeDbName()).name,
       status: engine.getStatus(),
       // A failed sign-in throws through to the guest header, which shows its own message.
       onSignIn: () => signInFlow(),
@@ -91,7 +96,9 @@ export function wireSyncControls({
       },
     });
     if (mode === 'guest' && wireBackup) {
-      wireBackup(syncSlot.querySelector('#export-backup'), syncSlot.querySelector('#import-backup'));
+      wireBackup(syncSlot.querySelector('#export-backup'), syncSlot.querySelector('#import-backup'), {
+        canImport: () => accountForDb(activeDbName()).identity === 'guest',
+      });
     }
     if (wireInstall) wireInstall(syncSlot.querySelector('[data-action="install"]'), mode);
   }
@@ -121,7 +128,7 @@ export function wireSyncControls({
 
   function onWrite() {
     engine.scheduleSync();
-    const expired = !auth.isSignedIn() || engine.getStatus().error === 'AUTH_EXPIRED';
+    const expired = !auth.isTokenValid() || engine.getStatus().error === 'AUTH_EXPIRED';
     // Offline there is no signing in anyway; one reminder at a time however many records a save writes.
     if (!expired || expiryPromptOpen || isOffline()) return;
     expiryPromptOpen = true;
@@ -137,6 +144,7 @@ export function wireSyncControls({
   function beginSyncing(sub) {
     syncing = true;
     syncSub = sub;
+    tabIdentity = sub;
     // The design's two triggers: after a save (debounced) and on open / back to foreground.
     setWriteListener(onWrite);
     wireListenersOnce();
@@ -195,7 +203,7 @@ export function wireSyncControls({
   async function signInFlow() {
     if (flowRunning) return;
     flowRunning = true;
-    const before = { syncing, syncSub, mode: readSyncMode(), name: readDisplayName() };
+    const before = { syncing, syncSub, mode: readSyncMode(), name: localStorage.getItem(SYNC_NAME_KEY) || '' };
     stopSyncing();
     try {
       let signedIn;
@@ -218,6 +226,8 @@ export function wireSyncControls({
         await ask({ message: `請先儲存或放棄目前的修改，回到首頁後再${fromGuest ? '登入' : '換帳號'}。`, buttons: OK });
         return;
       }
+      // changeAccount reads other databases by swapping this tab's database: nothing may be tapped meanwhile.
+      const closeBusy = busy();
       try {
         await changeAccount(sub, name);
         return true;
@@ -225,6 +235,8 @@ export function wireSyncControls({
         auth.discardToken();
         restore(before);
         throw err;
+      } finally {
+        closeBusy();
       }
     } finally {
       flowRunning = false;
@@ -237,7 +249,7 @@ export function wireSyncControls({
     const guestDb = dbForIdentity('guest');
     if (guestDb !== dbName) {
       const { childCount, recordCount, fingerprint } = await guestSummary(guestDb);
-      if (recordCount > 0 && guestDecision(sub, fingerprint) === 'ask') {
+      if (recordCount > 0 && guestDecision(sub, fingerprint) === 'ask' && await mayAdoptGuest(sub, guestDb)) {
         const answer = await ask({
           message: `這台裝置上有未登入時建立的資料（${childCount} 位幼兒），要加入你的帳號嗎？`,
           buttons: [{ label: '加入我的帳號', value: 'adopt', primary: true }, { label: '不加入', value: 'decline' }],
@@ -265,6 +277,18 @@ export function wireSyncControls({
     if (!switchTo(dbName)) startSyncing(sub);
   }
 
+  // Guest data that was synced before (the old shared database, signed out before the update) belongs
+  // to whoever owns that folder: only that account is offered it. If Drive can't say, ask another time.
+  async function mayAdoptGuest(sub, guestDb) {
+    const folderId = readSyncFolderId(guestDb);
+    if (!folderId) return true;
+    try {
+      return await ownsFolderAs(sub)(folderId);
+    } catch {
+      return false;
+    }
+  }
+
   async function signOutFlow() {
     if (flowRunning) return;
     flowRunning = true;
@@ -275,7 +299,7 @@ export function wireSyncControls({
       flowRunning = false;
     }
     if (next === 'resync') {
-      if (auth.isSignedIn() && engine.getStatus().error !== 'AUTH_EXPIRED') return syncNow();
+      if (auth.isTokenValid() && engine.getStatus().error !== 'AUTH_EXPIRED') return syncNow();
       return signInFlow();
     }
   }
@@ -325,6 +349,13 @@ export function wireSyncControls({
     stopSyncing();
     await waitForRunningSync();
     if (clear) {
+      // A save in another tab of this account while the prompts were open: clearing would lose it.
+      if (await countUnsynced(activeDbName()) > 0) {
+        await ask({ message: '剛才又有資料還沒同步，這次沒有清除。請先同步後再試。', buttons: OK });
+        beginSyncing(syncSub);
+        engine.scheduleSync();
+        return;
+      }
       // Another tab may have re-pointed this account while the prompts were open: never delete a database this tab isn't showing.
       if (dbForIdentity(identity) !== activeDbName()) {
         await ask({ message: '這台裝置上的帳號資料剛被其他分頁改過，沒有清除。請重新整理後再試。', buttons: OK });
@@ -341,6 +372,7 @@ export function wireSyncControls({
     // Signed out = guest, as before accounts: the next open goes straight to the guest data.
     writeSyncMode('guest');
     syncSub = null;
+    tabIdentity = 'guest';
     if (!switchTo(useGuest())) paintHeader('guest');
   }
 
@@ -370,12 +402,31 @@ export function wireSyncControls({
     });
   }
 
+  // Another tab changed which database belongs to whom (adopted this tab's guest data, cleared this
+  // tab's account): this tab must not keep reading and writing a database that is no longer its own.
+  function watchOtherTabs() {
+    window.addEventListener('storage', event => {
+      if (event.key !== ACCOUNTS_KEY || !entered || !localStorage.getItem(ACCOUNTS_KEY)) return;
+      if (accountForDb(activeDbName()).identity === tabIdentity) return;
+      stopSyncing();
+      if (isAtHome(appContainer)) {
+        reload();
+        return;
+      }
+      // Any answer reloads: unsaved edits here would land in someone else's database.
+      ask({ message: '這台裝置的資料剛在其他分頁變更，請重新整理頁面。', buttons: [{ label: '重新整理', value: 'reload', primary: true }] })
+        .finally(() => reload());
+    });
+  }
+
   async function gate(container, { onDone: showApp }) {
     initAccounts();
+    watchOtherTabs();
     appContainer = container;
     resumeApp = showApp;
     const onDone = () => {
       entered = true;
+      tabIdentity = accountForDb(activeDbName()).identity;
       showApp();
     };
 
@@ -396,7 +447,8 @@ export function wireSyncControls({
       // Usually the account already open; for old data still waiting for its owner, this is where it's claimed.
       let dbName;
       try {
-        ({ dbName } = await claimAccount({ sub, name: readDisplayName(), ownsFolder: ownsFolderAs(sub) }));
+        // The name that came with this token; never the device-wide last name, which may be another tab's account.
+        ({ dbName } = await claimAccount({ sub, name: auth.signedInName?.() ?? undefined, ownsFolder: ownsFolderAs(sub) }));
       } catch {
         // Drive couldn't answer (offline, 5xx): nothing was recorded; a normal sign-in retries the claim.
         auth.discardToken();

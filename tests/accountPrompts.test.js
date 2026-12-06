@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { askChoice } from '../src/ui/accountPrompts.js';
+import { askChoice, showBusy } from '../src/ui/accountPrompts.js';
 
 const originalShowModal = HTMLDialogElement.prototype.showModal;
 const originalClose = HTMLDialogElement.prototype.close;
@@ -38,5 +38,18 @@ describe('askChoice', () => {
     document.querySelector('dialog [data-choice="out"]').click();
     await p;
     expect(document.querySelector('dialog')).toBeNull();
+  });
+
+  it('showBusy：開著一個關不掉的「處理中」視窗，呼叫回傳的函式才移除', () => {
+    const close = showBusy();
+    const dialog = document.querySelector('dialog[data-busy]');
+    expect(dialog.open).toBe(true);
+    expect(dialog.textContent).toContain('處理中，請稍候…');
+    expect(dialog.querySelector('button')).toBeNull();
+    const esc = new Event('cancel', { cancelable: true });
+    dialog.dispatchEvent(esc);
+    expect(esc.defaultPrevented).toBe(true);
+    close();
+    expect(document.querySelector('dialog[data-busy]')).toBeNull();
   });
 });

@@ -42,3 +42,19 @@ export function askChoice({ title, message, buttons }) {
     lockBodyScroll();
   });
 }
+
+// Covers the page while an account flow has another database open: nothing may be tapped or saved
+// into it meanwhile. No close button, and Esc is refused; the returned function removes it.
+export function showBusy() {
+  const dialog = document.createElement('dialog');
+  dialog.className = 'form-popup install-dialog';
+  dialog.dataset.busy = '';
+  dialog.innerHTML = '<div class="entry-form install-dialog__body"><p>處理中，請稍候…</p></div>';
+  dialog.addEventListener('cancel', event => event.preventDefault());
+  document.body.appendChild(dialog);
+  dialog.showModal();
+  return () => {
+    dialog.close();
+    dialog.remove();
+  };
+}

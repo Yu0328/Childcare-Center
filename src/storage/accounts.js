@@ -6,7 +6,7 @@ import { CENTER } from '../centers.js';
 // Which database each identity on this device uses: { identity, guestDb, pendingDb, users: { [sub]: { dbName, name, declinedGuest } } }.
 // identity is 'guest', 'pending' (old data not yet matched to an account) or a Google sub.
 // Data is never copied between databases, only re-pointed here.
-const ACCOUNTS_KEY = `${CENTER.storagePrefix}-accounts`;
+export const ACCOUNTS_KEY = `${CENTER.storagePrefix}-accounts`;
 
 function read() { return JSON.parse(localStorage.getItem(ACCOUNTS_KEY)); }
 function write(table) { localStorage.setItem(ACCOUNTS_KEY, JSON.stringify(table)); }
@@ -52,8 +52,9 @@ export function useGuest() {
 export async function claimAccount({ sub, name, ownsFolder }) {
   const table = read();
   let isNew = false;
+  // name undefined = not known here (an old reload stash): keep the stored one.
   if (table.users[sub]) {
-    table.users[sub].name = name;
+    if (name !== undefined) table.users[sub].name = name;
   } else {
     // ownsFolder answers false for a folder this account can't see; any other error (offline,
     // 5xx) fails the sign-in before anything is written, or the owner would be stuck with an empty database.
@@ -66,7 +67,7 @@ export async function claimAccount({ sub, name, ownsFolder }) {
       dbName = `${CENTER.dbName}-u-${sub}`;
       isNew = true;
     }
-    table.users[sub] = { dbName, name, declinedGuest: null };
+    table.users[sub] = { dbName, name: name ?? '', declinedGuest: null };
   }
   table.identity = sub;
   write(table);

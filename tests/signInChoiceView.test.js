@@ -66,6 +66,24 @@ describe('renderSignInChoiceView', () => {
   });
 });
 
+describe('Google 登入進行中', () => {
+  it('訪客卡片停用、按了也不會進訪客，登入失敗後恢復', async () => {
+    localStorage.clear();
+    const c = document.createElement('div');
+    let fail;
+    const onGuest = vi.fn();
+    renderSignInChoiceView(c, { onGoogle: () => new Promise((_, reject) => { fail = reject; }), onGuest });
+    const guest = c.querySelector('[data-action="continue-guest"]');
+    c.querySelector('[data-action="sign-in-google"]').click();
+    await vi.waitFor(() => expect(guest.disabled).toBe(true));
+    guest.dispatchEvent(new Event('click'));
+    expect(onGuest).not.toHaveBeenCalled();
+    expect(readSyncMode()).toBe(null);
+    fail(new Error('SIGN_IN_CANCELLED'));
+    await vi.waitFor(() => expect(guest.disabled).toBe(false));
+  });
+});
+
 describe('登入畫面的上次登入名字', () => {
   it('上次用 Google 登入過，按鈕標題帶名字', () => {
     localStorage.clear();

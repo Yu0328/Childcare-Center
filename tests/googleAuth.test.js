@@ -354,3 +354,53 @@ describe('登入回傳 sub 與自動續期', () => {
     await expect(auth.getAccessTokenFor('sub-1')).rejects.toBeInstanceOf(AuthExpiredError);
   });
 });
+
+describe('分帳號修正：到期判斷、續期節流、交接名字', () => {
+  beforeEach(() => { localStorage.clear(); sessionStorage.clear(); });
+
+  async function signedIn() {
+    const gis = fakeGis();
+    const auth = createGoogleAuth({ clientId: 'c', loadGis: gis.loadGis, fetchUserInfo: async () => ({ given_name: '小明', sub: 'sub-1' }) });
+    const p = auth.signIn();
+    await vi.waitFor(() => expect(gis.calls).toHaveLength(1));
+    gis.respond({ access_token: 'tok-1', expires_in: 3600 });
+    await p;
+    return { gis, auth };
+  }
+
+  it('isTokenValid：token 還在但已過期就是 false', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const { auth } = await signedIn();
+      expect(auth.isTokenValid()).toBe(true);
+      vi.setSystemTime(Date.now() + 2 * 3600000);
+      expect(auth.isSignedIn()).toBe(true);
+      expect(auth.isTokenValid()).toBe(false);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('續期失敗後 60 秒內不再開續期視窗，過了才再試', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const { gis, auth } = await signedIn();
+      vi.setSystemTime(Date.now() + 3600000 - 60000 - 9 * 60000);
+      expect(auth.renewIfExpiringSoon('sub-1')).toBe(true);
+      gis.fail({ type: 'popup_closed' });
+      await vi.waitFor(() => expect(auth.isSigningIn()).toBe(false));
+      vi.setSystemTime(Date.now() + 30000);
+      expect(auth.renewIfExpiringSoon('sub-1')).toBe(false);
+      expect(gis.calls).toHaveLength(2);
+      vi.setSystemTime(Date.now() + 31000);
+      expect(auth.renewIfExpiringSoon('sub-1')).toBe(true);
+      expect(gis.calls).toHaveLength(3);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('交接時帶上這個 token 的名字，下一頁讀得到', async () => {
+    const { auth } = await signedIn();
+    expect(auth.signedInName()).toBe('小明');
+    auth.stashForReload();
+    const next = createGoogleAuth({ clientId: 'c', loadGis: fakeGis().loadGis });
+    expect(next.signedInName()).toBe('小明');
+  });
+});

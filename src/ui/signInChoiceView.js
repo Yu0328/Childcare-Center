@@ -59,6 +59,7 @@ export function renderSignInChoiceView(container, { onGoogle, onGuest }) {
 
   container.querySelector('[data-google-title]').textContent = lastName ? `使用 Google 登入（${lastName}）` : '使用 Google 登入';
   const googleButton = container.querySelector('[data-action="sign-in-google"]');
+  const guestButton = container.querySelector('[data-action="continue-guest"]');
   const errorEl = container.querySelector('[data-error]');
 
   googleButton.addEventListener('click', oneAtATime(async () => {
@@ -67,17 +68,21 @@ export function renderSignInChoiceView(container, { onGoogle, onGuest }) {
       return;
     }
     errorEl.textContent = '';
+    // Guest too: choosing it mid sign-in would enter as guest while the sign-in carries on underneath.
     googleButton.disabled = true;
+    guestButton.disabled = true;
     try {
       await onGoogle();
     } catch (err) {
       errorEl.textContent = '登入失敗，請再試一次';
     } finally {
       googleButton.disabled = false;
+      guestButton.disabled = false;
     }
   }));
 
-  container.querySelector('[data-action="continue-guest"]').addEventListener('click', () => {
+  guestButton.addEventListener('click', () => {
+    if (guestButton.disabled) return;
     writeSyncMode('guest');
     onGuest();
   });

@@ -12,6 +12,8 @@ export const SYNC_NAME_KEY = `${CENTER.storagePrefix}-sync-name`;
 export const RELOAD_TOKEN_KEY = `${CENTER.storagePrefix}-reload-token`;
 const HANDOVER_MIN_LEFT_MS = 5 * 60000;
 const RENEW_BEFORE_MS = 10 * 60000;
+// A failed or ignored renew must not reopen Google's window on every click (a new tab each time on iPhone).
+const RENEW_RETRY_MS = 60000;
 const GIS_SRC = 'https://accounts.google.com/gsi/client';
 const USERINFO_URL = 'https://www.googleapis.com/oauth2/v3/userinfo';
 
@@ -61,6 +63,9 @@ export function createGoogleAuth({
   // Whose token this is, set only once userinfo confirmed it. Sync asks for a token by sub, so one
   // account's data can never travel with another account's token.
   let tokenSub = null;
+  // The greeting name that came with this token, so a reload carries this account's name, not the device-wide last one.
+  let tokenName = null;
+  let lastRenewAtMs = -Infinity;
   let tokenClient = null;
   let pending = null;
   let inFlight = null;
@@ -79,6 +84,7 @@ export function createGoogleAuth({
       token = saved.token;
       expiresAtMs = saved.expiresAtMs;
       tokenSub = saved.sub || null;
+      tokenName = saved.name ?? null;
       carriedOver = true;
     }
   } catch { /* storage blocked or garbled: start signed out, as before */ }
@@ -157,6 +163,7 @@ export function createGoogleAuth({
     }
     tokenSub = profile.sub;
     const name = (profile && (profile.given_name || profile.name)) || '';
+    tokenName = name;
     writeSyncMode('google');
     localStorage.setItem(SYNC_NAME_KEY, name);
     return { name, sub: profile.sub };
@@ -171,6 +178,8 @@ export function createGoogleAuth({
     // picking another account (signIn would share this renewal and come back cancelled).
     const left = expiresAtMs - Date.now();
     if (!token || !tokenClient || inFlight || left <= 0 || left >= RENEW_BEFORE_MS) return false;
+    if (Date.now() - lastRenewAtMs < RENEW_RETRY_MS) return false;
+    lastRenewAtMs = Date.now();
     const startedEpoch = epoch;
     inFlight = new Promise(done => {
       renewing = {
@@ -214,6 +223,7 @@ export function createGoogleAuth({
     token = null;
     expiresAtMs = 0;
     tokenSub = null;
+    tokenName = null;
   }
 
   function signOut() {
@@ -230,7 +240,7 @@ export function createGoogleAuth({
   function stashForReload() {
     if (!token || expiresAtMs - Date.now() < HANDOVER_MIN_LEFT_MS) return;
     try {
-      sessionStorage.setItem(RELOAD_TOKEN_KEY, JSON.stringify({ token, expiresAtMs, sub: tokenSub }));
+      sessionStorage.setItem(RELOAD_TOKEN_KEY, JSON.stringify({ token, expiresAtMs, sub: tokenSub, name: tokenName }));
     } catch { /* storage blocked: the teacher just sees the choice screen */ }
   }
 
@@ -239,7 +249,10 @@ export function createGoogleAuth({
     // Drops the token but keeps the sync mode: a sign-in the app refused to use.
     discardToken: dropToken,
     signedInSub: () => tokenSub,
+    signedInName: () => tokenName,
     isSignedIn: () => Boolean(token),
+    // isSignedIn stays true for an expired token still in memory; this one doesn't.
+    isTokenValid: () => Boolean(token) && Date.now() < expiresAtMs,
     // The popup hides the page; the auto-update must not reload underneath it.
     isSigningIn: () => Boolean(inFlight),
     carriedOverReload: () => carriedOver,

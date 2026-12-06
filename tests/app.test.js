@@ -264,6 +264,20 @@ describe('wireBackupControls', () => {
     expect(reload).not.toHaveBeenCalled();
   });
 
+  it('canImport 為假（這個分頁的資料已不是訪客的）時拒絕匯入', async () => {
+    const importSpy = vi.spyOn(backup, 'importBackup');
+    const reload = vi.fn();
+    wireBackupControls({ exportButton, importInput, confirmImport: () => true, reload, canImport: () => false });
+    setFile('{"version":1,"children":[],"forms":[],"entries":[]}');
+
+    importInput.dispatchEvent(new Event('change'));
+
+    await waitFor(() => header.querySelector('[data-error="backup"]') !== null);
+    expect(header.querySelector('[data-error="backup"]').textContent).toBe('這台裝置的資料剛在其他分頁變更，請重新整理頁面後再匯入。');
+    expect(importSpy).not.toHaveBeenCalled();
+    expect(reload).not.toHaveBeenCalled();
+  });
+
   it('reloads after a confirmed, successful import', async () => {
     const importSpy = vi.spyOn(backup, 'importBackup').mockResolvedValueOnce(undefined);
     const reload = vi.fn();

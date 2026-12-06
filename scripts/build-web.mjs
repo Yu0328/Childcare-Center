@@ -51,7 +51,7 @@ document.addEventListener('DOMContentLoaded', () => {
     // Guest mode is the only mode with backup buttons (see renderSyncHeader) — they're created
     // fresh every time the header repaints as guest, so this has to (re-)wire them each time
     // rather than once at load like the offline build does.
-    wireBackup: (exportButton, importInput) => CFormApp.wireBackupControls({ exportButton, importInput }),
+    wireBackup: (exportButton, importInput, options) => CFormApp.wireBackupControls({ exportButton, importInput, ...options }),
     wireInstall: (button, mode) => install.wireButton(button, mode),
   });
   CFormApp.mountApp(document.getElementById('app'), {

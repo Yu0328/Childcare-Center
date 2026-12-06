@@ -223,6 +223,9 @@ export function wireBackupControls({
   progressContainer = exportButton.closest('.app-header__actions') || exportButton.parentNode,
   confirmImport = message => (typeof confirm === 'function' ? confirm(message) : false),
   reload = () => window.location.reload(),
+  // The hosted build refuses once this tab's database is no longer the guest's (another tab adopted it):
+  // importing deletes the database first.
+  canImport = () => true,
 }) {
   const menu = exportButton.closest('details');
   if (menu) {
@@ -289,6 +292,11 @@ export function wireBackupControls({
   importInput.addEventListener('change', async () => {
     const file = importInput.files[0];
     if (!file) return;
+    if (!canImport()) {
+      importInput.value = '';
+      showMessage('這台裝置的資料剛在其他分頁變更，請重新整理頁面後再匯入。');
+      return;
+    }
 
     // Importing wipes every existing record, so always ask first.
     if (!confirmImport(IMPORT_CONFIRM_MESSAGE)) {

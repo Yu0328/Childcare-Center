@@ -1,9 +1,9 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { wireSyncControls } from '../src/sync/wireSyncControls.js';
 import { writeSyncMode, createGoogleAuth } from '../src/sync/googleAuth.js';
 import { addChild, listChildren } from '../src/storage/db.js';
 import { activeDbName, setActiveDbName, withDatabase, deleteDatabase } from '../src/storage/dbCore.js';
-import { dbForIdentity, otherAccounts, claimAccount, currentIdentity } from '../src/storage/accounts.js';
+import { dbForIdentity, otherAccounts, claimAccount, currentIdentity, initAccounts } from '../src/storage/accounts.js';
 import { syncFolderKey } from '../src/storage/syncStateDb.js';
 import { CENTER } from '../src/centers.js';
 
@@ -31,6 +31,8 @@ function fakeAuthFactory(behavior = {}) {
       discardToken: () => { tokenSub = null; behavior.discardToken?.(); },
       signOut: () => { tokenSub = null; behavior.signOut?.(); },
       isSignedIn: behavior.isSignedIn || (() => true),
+      isTokenValid: behavior.isTokenValid || behavior.isSignedIn || (() => true),
+      signedInName: () => behavior.signedInName ?? null,
       stashForReload: behavior.stashForReload || (() => {}),
       renewIfExpiringSoon: behavior.renewIfExpiringSoon || (() => false),
     };
@@ -66,7 +68,17 @@ describe('wireSyncControls', () => {
   let container;
   let syncSlot;
 
+  const originalShowModal = HTMLDialogElement.prototype.showModal;
+  const originalClose = HTMLDialogElement.prototype.close;
+  afterEach(() => {
+    HTMLDialogElement.prototype.showModal = originalShowModal;
+    HTMLDialogElement.prototype.close = originalClose;
+  });
+
   beforeEach(async () => {
+    // jsdom has no showModal/close; the 處理中 blocker is a real dialog.
+    HTMLDialogElement.prototype.showModal = function () { this.open = true; };
+    HTMLDialogElement.prototype.close = function () { this.open = false; this.dispatchEvent(new Event('close')); };
     localStorage.clear();
     setActiveDbName(CENTER.dbName);
     for (const { name } of await indexedDB.databases()) await deleteDatabase(name);
@@ -347,13 +359,13 @@ describe('wireSyncControls', () => {
     const accounts = { s1: '小美', s2: '阿明' };
 
     // One page load: a fresh wireSyncControls + gate, as after a real reload.
-    async function boot({ ask = fakeAsk(), onDone = enterHome, auth = {}, authExtra = {}, engine = {}, drive = {} } = {}) {
+    async function boot({ ask = fakeAsk(), onDone = enterHome, auth = {}, authExtra = {}, engine = {}, drive = {}, wireBackup } = {}) {
       syncSlot.innerHTML = '';
       container.innerHTML = '';
       const reload = vi.fn();
       const page = { reload, ask };
       const controls = wireSyncControls({
-        clientId: 'test', syncSlot, reload, ask,
+        clientId: 'test', syncSlot, reload, ask, wireBackup,
         createAuth: () => ({ ...fakeAuthFactory(auth)(), ...authExtra }),
         // The first client made is sync's; ownsFolder fakes get their token through config like the real one.
         createDrive: config => {
@@ -823,6 +835,184 @@ describe('wireSyncControls', () => {
       } finally {
         onLine.mockRestore();
       }
+    });
+
+    // ── 找漏洞後的修正 ──
+    const ACCOUNTS = `${CENTER.storagePrefix}-accounts`;
+    const table = () => JSON.parse(localStorage.getItem(ACCOUNTS));
+    const otherTabWrites = next => {
+      localStorage.setItem(ACCOUNTS, JSON.stringify(next));
+      window.dispatchEvent(new StorageEvent('storage', { key: ACCOUNTS }));
+    };
+    // Only s1 owns folder-1; asking Drive needs the asking account's own token.
+    const s1OwnsFolder1 = config => ({
+      ownsFolder: async id => (await config.auth.getAccessToken()) === 'tok-s1' && id === 'folder-1',
+    });
+    // Before the update: synced to folder-1, then signed out, so the old data became the guest's.
+    async function syncedThenSignedOutBeforeUpdate() {
+      writeSyncMode('guest');
+      localStorage.setItem(syncFolderKey(CENTER.dbName), 'folder-1');
+      await addChild({ name: '舊資料', birthDate: '2024-01-01' });
+    }
+
+    it('訪客那份帶著別人的同步資料夾：非主人 B 登入不問、不能加入，訪客那份不動', async () => {
+      await syncedThenSignedOutBeforeUpdate();
+      const ask = fakeAsk(['adopt']);
+      await signInFromChoice('s2', { ask, drive: s1OwnsFolder1 });
+      expect(ask.messages().some(m => m.includes('未登入時建立的資料'))).toBe(false);
+      expect(dbForIdentity('guest')).toBe(CENTER.dbName);
+      expect(dbForIdentity('s2')).toBe(`${CENTER.dbName}-u-s2`);
+      expect(await namesIn(CENTER.dbName)).toEqual(['舊資料']);
+      expect(localStorage.getItem(syncFolderKey(CENTER.dbName))).toBe('folder-1');
+    });
+
+    it('訪客那份帶著同步資料夾：主人 A 登入會問，加入後拿到這份', async () => {
+      await syncedThenSignedOutBeforeUpdate();
+      const ask = fakeAsk(['adopt']);
+      await signInFromChoice('s1', { ask, drive: s1OwnsFolder1 });
+      expect(ask.messages()[0]).toBe('這台裝置上有未登入時建立的資料（1 位幼兒），要加入你的帳號嗎？');
+      expect(dbForIdentity('s1')).toBe(CENTER.dbName);
+      expect(dbForIdentity('guest')).not.toBe(CENTER.dbName);
+    });
+
+    it('查訪客那份的資料夾主人失敗（網路）：這次不問，也不記成不加入', async () => {
+      await syncedThenSignedOutBeforeUpdate();
+      const ask = fakeAsk(['adopt']);
+      await signInFromChoice('s1', { ask, drive: () => ({ ownsFolder: async () => { throw new Error('OFFLINE'); } }) });
+      expect(ask.messages().some(m => m.includes('未登入時建立的資料'))).toBe(false);
+      expect(dbForIdentity('guest')).toBe(CENTER.dbName);
+      expect(table().users.s1.declinedGuest).toBe(null);
+    });
+
+    it('換帳號讀別的資料庫時，「處理中」視窗擋住畫面，結束後拿掉', async () => {
+      await addChild({ name: '訪客童', birthDate: '2024-01-01' });
+      let blockedDuringAsk = null;
+      const ask = vi.fn(async ({ buttons }) => {
+        blockedDuringAsk ??= document.querySelector('dialog[data-busy]')?.open ?? false;
+        return buttons[0].value;
+      });
+      await signInFromChoice('s1', { ask });
+      expect(blockedDuringAsk).toBe(true);
+      expect(document.querySelector('dialog[data-busy]')).toBeNull();
+    });
+
+    it('換帳號途中出錯，「處理中」視窗一樣拿掉', async () => {
+      writeSyncMode('google');
+      localStorage.setItem(syncFolderKey(CENTER.dbName), 'folder-1');
+      let blocked = false;
+      await boot({
+        auth: { signIn: signInAs('s1') },
+        drive: () => ({ ownsFolder: async () => { blocked = Boolean(document.querySelector('dialog[data-busy]')); throw new Error('DRIVE_500'); } }),
+      });
+      container.querySelector('[data-action="sign-in-google"]').click();
+      await vi.waitFor(() => expect(container.querySelector('[data-error]').textContent).toBe('登入失敗，請再試一次'));
+      expect(blocked).toBe(true);
+      expect(document.querySelector('dialog[data-busy]')).toBeNull();
+    });
+
+    it('另一頁把訪客那份加入帳號：在首頁的訪客分頁重新整理，匯入被拒絕', async () => {
+      writeSyncMode('guest');
+      const wireBackup = vi.fn();
+      const page = await boot({ wireBackup });
+      const { canImport } = wireBackup.mock.calls[0][2];
+      expect(canImport()).toBe(true);
+
+      const t = table();
+      otherTabWrites({ ...t, identity: 's1', guestDb: 'next-guest', users: { s1: { dbName: t.guestDb, name: '小美', declinedGuest: null } } });
+      expect(page.reload).toHaveBeenCalled();
+      expect(canImport()).toBe(false);
+    });
+
+    it('另一頁把訪客那份加入帳號：不在首頁時先提醒，按重新整理才重整', async () => {
+      writeSyncMode('guest');
+      const ask = fakeAsk();
+      const page = await boot({ ask, onDone: () => { container.innerHTML = '<div data-screen="editor"></div>'; } });
+      const t = table();
+      otherTabWrites({ ...t, identity: 's1', guestDb: 'next-guest', users: { s1: { dbName: t.guestDb, name: '小美', declinedGuest: null } } });
+      await vi.waitFor(() => expect(page.reload).toHaveBeenCalled());
+      expect(ask.mock.calls[0][0].message).toBe('這台裝置的資料剛在其他分頁變更，請重新整理頁面。');
+      expect(ask.mock.calls[0][0].buttons.map(b => b.label)).toEqual(['重新整理']);
+    });
+
+    it('另一頁只是登入別的帳號：這頁照常，不重整', async () => {
+      writeSyncMode('guest');
+      const ask = fakeAsk();
+      const page = await boot({ ask });
+      await claimAccount({ sub: 's2', name: '阿明', ownsFolder: async () => false });
+      window.dispatchEvent(new StorageEvent('storage', { key: ACCOUNTS }));
+      expect(page.reload).not.toHaveBeenCalled();
+      expect(ask).not.toHaveBeenCalled();
+    });
+
+    it('另一頁清除了這頁的帳號：這頁重新整理', async () => {
+      const page = await signInFromChoice('s1');
+      const t = table();
+      delete t.users.s1;
+      otherTabWrites({ ...t, identity: 'guest' });
+      expect(page.reload).toHaveBeenCalled();
+    });
+
+    it('登出並清除：確認的時候又存了一筆沒同步的，就不清除、維持登入', async () => {
+      const signOut = vi.fn();
+      const ask = vi.fn(async ({ message }) => {
+        if (message.startsWith('確定要清除')) {
+          await addChild({ name: '剛存的', birthDate: '2024-01-01' });
+          return 'clear';
+        }
+        return message === '要登出嗎？' ? 'clear' : 'ok';
+      });
+      const page = await signInFromChoice('s1', { ask, auth: { signOut } });
+      syncSlot.querySelector('[data-action="sync-sign-out"]').click();
+      await vi.waitFor(() => expect(ask).toHaveBeenCalledTimes(3));
+      expect(ask.mock.calls[2][0].message).toBe('剛才又有資料還沒同步，這次沒有清除。請先同步後再試。');
+      await vi.waitFor(() => expect(page.controls.isBusy()).toBe(false));
+      expect(signOut).not.toHaveBeenCalled();
+      expect(page.reload).not.toHaveBeenCalled();
+      expect(await namesIn(`${CENTER.dbName}-u-s1`)).toEqual(['剛存的']);
+      expect(syncSlot.querySelector('[data-action="sync-sign-out"]')).toBeTruthy();
+    });
+
+    it('token 過期但還沒同步失敗過：過期後第一次存檔就提醒', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      try {
+        let respond;
+        const loadGis = async () => ({ accounts: { oauth2: { initTokenClient: config => {
+          respond = config.callback;
+          return { requestAccessToken: () => {} };
+        } } } });
+        const ask = fakeAsk(['later']);
+        await boot({
+          ask,
+          authExtra: createGoogleAuth({ clientId: 'c', loadGis, fetchUserInfo: async () => ({ given_name: '小美', sub: 's1' }) }),
+        });
+        container.querySelector('[data-action="sign-in-google"]').click();
+        await vi.waitFor(() => expect(respond).toBeTruthy());
+        respond({ access_token: 'tok-1', expires_in: 3600 });
+        await vi.waitFor(() => expect(syncSlot.querySelector('[data-action="sync-sign-out"]')).toBeTruthy());
+
+        vi.setSystemTime(Date.now() + 2 * 3600000);
+        await addChild({ name: '過期後', birthDate: '2024-01-01' });
+        expect(ask.messages()).toContain('登入已失效，這筆資料已存在這台裝置上，但還沒同步到雲端。');
+      } finally { vi.useRealTimers(); }
+    });
+
+    it('自動更新接續登入：用對照表裡這個帳號的名字，不用整台裝置最後登入的名字', async () => {
+      initAccounts();
+      await claimAccount({ sub: 's1', name: '小美', ownsFolder: async () => false });
+      writeSyncMode('google');
+      localStorage.setItem('c-form-sync-name', '阿明'); // another tab signed in s2 meanwhile
+      await boot({ auth: { tokenSub: 's1' }, authExtra: { carriedOverReload: () => true } });
+      expect(table().users.s1.name).toBe('小美');
+      expect(syncSlot.querySelector('[data-sync-greeting]').textContent).toContain('小美');
+      expect(syncSlot.querySelector('[data-sync-greeting]').textContent).not.toContain('阿明');
+    });
+
+    it('自動更新接續登入認領舊資料：記的是帶過來的名字', async () => {
+      writeSyncMode('google');
+      localStorage.setItem(syncFolderKey(CENTER.dbName), 'folder-1');
+      localStorage.setItem('c-form-sync-name', '阿明');
+      await boot({ auth: { tokenSub: 's1', signedInName: '小美' }, authExtra: { carriedOverReload: () => true }, drive: ownsFolder1 });
+      expect(table().users.s1).toMatchObject({ dbName: CENTER.dbName, name: '小美' });
     });
   });
 });
