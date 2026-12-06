@@ -394,7 +394,15 @@ export function wireSyncControls({
         return;
       }
       // Usually the account already open; for old data still waiting for its owner, this is where it's claimed.
-      const { dbName } = await claimAccount({ sub, name: readDisplayName(), ownsFolder: ownsFolderAs(sub) });
+      let dbName;
+      try {
+        ({ dbName } = await claimAccount({ sub, name: readDisplayName(), ownsFolder: ownsFolderAs(sub) }));
+      } catch {
+        // Drive couldn't answer (offline, 5xx): nothing was recorded; a normal sign-in retries the claim.
+        auth.discardToken();
+        renderChoice(container, onDone);
+        return;
+      }
       setActiveDbName(dbName);
       startSyncing(sub);
       onDone();

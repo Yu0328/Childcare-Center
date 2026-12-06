@@ -3,7 +3,7 @@ import { wireSyncControls } from '../src/sync/wireSyncControls.js';
 import { writeSyncMode, createGoogleAuth } from '../src/sync/googleAuth.js';
 import { addChild, listChildren } from '../src/storage/db.js';
 import { activeDbName, setActiveDbName, withDatabase, deleteDatabase } from '../src/storage/dbCore.js';
-import { dbForIdentity, otherAccounts, claimAccount } from '../src/storage/accounts.js';
+import { dbForIdentity, otherAccounts, claimAccount, currentIdentity } from '../src/storage/accounts.js';
 import { syncFolderKey } from '../src/storage/syncStateDb.js';
 import { CENTER } from '../src/centers.js';
 
@@ -704,6 +704,27 @@ describe('wireSyncControls', () => {
       expect(runSync).toHaveBeenCalled();
       document.body.click();
       expect(renewIfExpiringSoon).toHaveBeenCalledWith('s1');
+    });
+
+    it('自動更新接續登入時，查舊資料夾失敗（非 404）：回到選擇畫面，身分不變', async () => {
+      writeSyncMode('google');
+      localStorage.setItem(syncFolderKey(CENTER.dbName), 'folder-1');
+      const discardToken = vi.fn();
+      const runSync = vi.fn(async () => idleStatus);
+      const onDone = vi.fn();
+      await boot({
+        onDone,
+        auth: { tokenSub: 's1', discardToken },
+        authExtra: { carriedOverReload: () => true },
+        drive: () => ({ ownsFolder: async () => { throw new Error('DRIVE_500'); } }),
+        engine: { runSync },
+      });
+      expect(container.querySelector('[data-action="sign-in-google"]')).toBeTruthy();
+      expect(onDone).not.toHaveBeenCalled();
+      expect(discardToken).toHaveBeenCalled();
+      expect(runSync).not.toHaveBeenCalled();
+      expect(currentIdentity()).toBe('pending');
+      expect(activeDbName()).toBe(CENTER.dbName);
     });
 
     it('自動更新帶過來的登入沒有帳號編號：顯示選擇畫面，不同步', async () => {
