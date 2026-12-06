@@ -374,7 +374,14 @@ describe('wireSyncControls', () => {
 
     async function signInFromChoice(sub, options = {}) {
       const page = await boot({ ...options, auth: { signIn: signInAs(sub), ...options.auth } });
-      await clickSignIn(container, syncSlot);
+      // After a sign-out the page opens as guest: sign in from the guest header instead.
+      const headerSignIn = syncSlot.querySelector('[data-action="sync-sign-in"]');
+      if (headerSignIn) {
+        headerSignIn.click();
+        await vi.waitFor(() => expect(syncSlot.querySelector('[data-action="sync-sign-out"]') || page.reload.mock.calls.length).toBeTruthy());
+      } else {
+        await clickSignIn(container, syncSlot);
+      }
       return page;
     }
 
@@ -388,9 +395,24 @@ describe('wireSyncControls', () => {
       await addChild({ name: 'A的幼兒', birthDate: '2024-01-01' });
       await signOutAndReload(a);
 
-      await signInFromChoice('s2');
-      expect(activeDbName()).toBe(`${CENTER.dbName}-u-s2`);
-      expect(await listChildren()).toEqual([]);
+      const b = await signInFromChoice('s2');
+      // Signed in from the guest header of an open page: reloads into B's data.
+      expect(b.reload).toHaveBeenCalled();
+      expect(dbForIdentity()).toBe(`${CENTER.dbName}-u-s2`);
+      expect(await namesIn(`${CENTER.dbName}-u-s2`)).toEqual([]);
+    });
+
+    it('登出後下次打開直接是訪客，不再出現選擇畫面', async () => {
+      const a = await signInFromChoice('s1', { ask: fakeAsk(['signOut']) });
+      await signOutAndReload(a);
+      expect(localStorage.getItem('c-form-sync-mode')).toBe('guest');
+
+      const onDone = vi.fn();
+      await boot({ onDone });
+      expect(onDone).toHaveBeenCalled();
+      expect(container.querySelector('[data-action="continue-guest"]')).toBe(null);
+      expect(syncSlot.querySelector('[data-action="sync-sign-in"]')).toBeTruthy();
+      expect(activeDbName()).toBe(dbForIdentity('guest'));
     });
 
     it('登出回到訪客資料庫，A 的資料還在 A 那份', async () => {
@@ -399,8 +421,7 @@ describe('wireSyncControls', () => {
       await signOutAndReload(a);
 
       await boot();
-      container.querySelector('[data-action="continue-guest"]').click();
-      await vi.waitFor(() => expect(syncSlot.querySelector('[data-action="sync-sign-in"]')).toBeTruthy());
+      expect(syncSlot.querySelector('[data-action="sync-sign-in"]')).toBeTruthy();
       expect(activeDbName()).toBe(dbForIdentity('guest'));
       expect(await listChildren()).toEqual([]);
       expect(await namesIn(`${CENTER.dbName}-u-s1`)).toEqual(['A的幼兒']);
@@ -451,7 +472,7 @@ describe('wireSyncControls', () => {
       expect(ask.messages()).toEqual([
         '小美有 1 筆資料還沒同步，存在這台電腦上，請轉告小美回這台電腦登入一次。',
       ]);
-      expect(activeDbName()).toBe(`${CENTER.dbName}-u-s2`);
+      expect(dbForIdentity()).toBe(`${CENTER.dbName}-u-s2`);
       expect(await namesIn(`${CENTER.dbName}-u-s1`)).toEqual(['A的幼兒']);
     });
 

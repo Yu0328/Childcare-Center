@@ -333,6 +333,8 @@ export function wireSyncControls({
       });
     }
     auth.signOut();
+    // Signed out = guest, as before accounts: the next open goes straight to the guest data.
+    writeSyncMode('guest');
     syncSub = null;
     if (!switchTo(useGuest())) paintHeader('guest');
   }
