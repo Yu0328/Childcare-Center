@@ -33,11 +33,13 @@ export function rememberTabIdentity(identity) {
   try { sessionStorage.setItem(TAB_IDENTITY_KEY, identity); } catch { /* storage blocked: falls back to the device-wide identity */ }
 }
 
-// The identity this tab had before its reload, if the table still has it; else the device-wide one.
+// The identity this tab had before its reload. If the table no longer has it (cleared), the guest —
+// never the device-wide identity, which may be another person. A tab with none uses the device-wide one.
 export function startIdentity() {
   let saved = null;
   try { saved = sessionStorage.getItem(TAB_IDENTITY_KEY); } catch { /* as above */ }
-  return saved && dbForIdentity(saved) ? saved : currentIdentity();
+  if (!saved) return currentIdentity();
+  return dbForIdentity(saved) ? saved : 'guest';
 }
 
 export function currentIdentity() { return read().identity; }

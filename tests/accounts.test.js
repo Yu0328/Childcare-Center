@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import {
   initAccounts, currentIdentity, dbForIdentity, useGuest, claimAccount,
-  guestDecision, declineGuest, adoptGuest, clearAccount, otherAccounts,
+  guestDecision, declineGuest, adoptGuest, clearAccount, otherAccounts, startIdentity,
 } from '../src/storage/accounts.js';
 import { activeDbName, setActiveDbName, withDatabase, deleteDatabase } from '../src/storage/dbCore.js';
 import { addChild, listChildren } from '../src/storage/db.js';
@@ -37,6 +37,14 @@ describe('accounts', () => {
     initAccounts();
     expect(currentIdentity()).toBe('pending');
     expect(activeDbName()).toBe(CENTER.dbName);
+  });
+
+  it('startIdentity：分頁記住的帳號已不在對照表，退回訪客，不退回整台裝置的身分', async () => {
+    initAccounts();
+    await claimAccount({ sub: 'x', name: 'X', ownsFolder: owns(null) });
+    sessionStorage.setItem(`${CENTER.storagePrefix}-tab-identity`, 'y-cleared');
+    expect(currentIdentity()).toBe('x');
+    expect(startIdentity()).toBe('guest');
   });
 
   it('migrate: 沒同步過 → 舊資料庫當訪客', () => {

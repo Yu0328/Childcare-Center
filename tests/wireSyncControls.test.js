@@ -842,6 +842,12 @@ describe('wireSyncControls', () => {
           if (folder) localStorage.setItem(syncFolderKey(CENTER.dbName), folder);
           const ask = fakeAsk(['cancel']);
           await boot({ ask }); // offline google mode: straight into the app
+          if (!folder) {
+            // Opening as guest: the guest header (no sign-out at all), not a Google header on guest data.
+            expect(syncSlot.querySelector('[data-action="sync-sign-out"]')).toBe(null);
+            expect(syncSlot.querySelector('[data-action="sync-sign-in"]')).toBeTruthy();
+            continue;
+          }
           syncSlot.querySelector('[data-action="sync-sign-out"]').click();
           await vi.waitFor(() => expect(ask).toHaveBeenCalled());
           expect(ask.mock.calls[0][0].message).toBe('要登出嗎？');
@@ -1154,6 +1160,102 @@ describe('wireSyncControls', () => {
       expect(discardToken).toHaveBeenCalled();
       expect(runSync).not.toHaveBeenCalled();
       expect(table().users.s1).toBeUndefined();
+    });
+
+    // ── 第四輪 ──
+    it('分頁以訪客開啟、離線、裝置模式還是 google：用訪客標題列（有備份按鈕），不用 Google 標題列', async () => {
+      initAccounts();
+      writeSyncMode('google'); // another tab's 已清除 notice still open: mode not yet written back to guest
+      sessionStorage.setItem(`${CENTER.storagePrefix}-tab-identity`, 'guest');
+      const wireBackup = vi.fn();
+      const onLine = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
+      try {
+        await boot({ wireBackup });
+        expect(syncSlot.querySelector('[data-action="sync-sign-in"]')).toBeTruthy();
+        expect(syncSlot.querySelector('[data-action="sync-sign-out"]')).toBe(null);
+        expect(wireBackup).toHaveBeenCalled();
+        expect(activeDbName()).toBe(dbForIdentity('guest'));
+      } finally { onLine.mockRestore(); }
+    });
+
+    // Gives s2 something unsynced so signing in as s1 stops at the 請轉告 prompt.
+    async function s2WithUnsynced() {
+      initAccounts();
+      await claimAccount({ sub: 's2', name: '阿明', ownsFolder: async () => false });
+      await withDatabase(`${CENTER.dbName}-u-s2`, () => addChild({ name: 'B的幼兒', birthDate: '2024-01-01' }));
+      useGuestNow();
+    }
+    const useGuestNow = () => localStorage.setItem(ACCOUNTS, JSON.stringify({ ...table(), identity: 'guest' }));
+
+    it('請轉告的提示開著時另一頁改指了這個帳號的資料庫：打開改指後的那份，之後還認得這個分頁的帳號', async () => {
+      await s2WithUnsynced();
+      const ask = vi.fn(async ({ message }) => {
+        if (message.includes('請轉告')) {
+          const t = table();
+          t.users.s1.dbName = 'moved-db';
+          localStorage.setItem(ACCOUNTS, JSON.stringify(t));
+        }
+        return 'ok';
+      });
+      const page = await signInFromChoice('s1', { ask });
+      expect(activeDbName()).toBe('moved-db');
+      const t = table();
+      delete t.users.s1;
+      otherTabWrites(t);
+      expect(page.reload).toHaveBeenCalled();
+    });
+
+    it('請轉告的提示開著時另一頁清除了這個帳號：登入失敗，不開沒人的資料庫', async () => {
+      await s2WithUnsynced();
+      const runSync = vi.fn(async () => idleStatus);
+      const ask = vi.fn(async ({ message }) => {
+        if (message.includes('請轉告')) {
+          const t = table();
+          delete t.users.s1;
+          localStorage.setItem(ACCOUNTS, JSON.stringify(t));
+        }
+        return 'ok';
+      });
+      await boot({ ask, auth: { signIn: signInAs('s1') }, engine: { runSync } });
+      container.querySelector('[data-action="sign-in-google"]').click();
+      await vi.waitFor(() => expect(container.querySelector('[data-error]').textContent).toBe('登入失敗，請再試一次'));
+      expect(runSync).not.toHaveBeenCalled();
+      expect(activeDbName()).not.toBe(`${CENTER.dbName}-u-s1`);
+    });
+
+    it('不在首頁時：按下重新整理那一刻才帶走 token；提醒一次只開一個', async () => {
+      const stashForReload = vi.fn();
+      let answer;
+      const ask = vi.fn(() => new Promise(resolve => { answer = resolve; }));
+      const page = await signInFromChoice('s1', { ask, auth: { stashForReload }, onDone: () => { container.innerHTML = '<div data-screen="editor"></div>'; } });
+      stashForReload.mockClear();
+      otherTabWrites(adoptGuestInOtherTab('s1', '小美'));
+      otherTabWrites(table());
+      document.dispatchEvent(new Event('visibilitychange'));
+      expect(ask).toHaveBeenCalledTimes(1);
+      expect(stashForReload).not.toHaveBeenCalled();
+      answer('reload');
+      await vi.waitFor(() => expect(page.reload).toHaveBeenCalled());
+      expect(stashForReload).toHaveBeenCalledTimes(1);
+      expect(stashForReload.mock.invocationCallOrder[0]).toBeLessThan(page.reload.mock.invocationCallOrder[0]);
+    });
+
+    it('換帳號流程自己重整時，延後的檢查不會把它當成其他分頁的變更', async () => {
+      writeSyncMode('guest');
+      let finish;
+      const discardToken = vi.fn();
+      const page = await boot({ auth: { signIn: () => new Promise(resolve => { finish = resolve; }), discardToken } });
+      syncSlot.querySelector('[data-action="sync-sign-in"]').click();
+      await vi.waitFor(() => expect(finish).toBeTruthy());
+      await claimAccount({ sub: 's2', name: '阿明', ownsFolder: async () => false }); // unrelated, other tab
+      useGuestNow();
+      window.dispatchEvent(new StorageEvent('storage', { key: ACCOUNTS }));
+      finish(await signInAs('s1')());
+      await vi.waitFor(() => expect(page.reload).toHaveBeenCalled());
+      await new Promise(resolve => setTimeout(resolve, 20));
+      expect(page.reload).toHaveBeenCalledTimes(1);
+      expect(discardToken).not.toHaveBeenCalled();
+      expect(sessionStorage.getItem(`${CENTER.storagePrefix}-tab-identity`)).toBe('s1');
     });
   });
 });

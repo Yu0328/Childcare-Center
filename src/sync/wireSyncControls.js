@@ -53,6 +53,9 @@ export function wireSyncControls({
   // Whose data this tab has open ('guest', 'pending' or a sub); another tab re-pointing that database makes it stale.
   let tabIdentity = null;
   let recheckAfterFlow = false;
+  let reloadPromptOpen = false;
+  // Set once this tab has asked to reload; nothing it sees after that is another tab's doing.
+  let reloading = false;
   // Every page-lifetime listener and the poll go through this, so dispose() can remove them (tests).
   const lifetime = new AbortController();
   const { signal } = lifetime;
@@ -188,7 +191,8 @@ export function wireSyncControls({
       return false;
     }
     // The reloaded tab reopens by its own remembered identity: make that the one switched to.
-    rememberTabIdentity(accountForDb(dbName).identity);
+    setTabIdentity(accountForDb(dbName).identity);
+    reloading = true;
     auth.stashForReload();
     reload();
     return true;
@@ -299,6 +303,9 @@ export function wireSyncControls({
     }
     if (waiting.length) await ask({ message: waiting.join('\n'), buttons: OK });
 
+    // Prompts may have been open a long time: another tab may have re-pointed or cleared this account meanwhile.
+    dbName = dbForIdentity(sub);
+    if (!dbName) throw new Error('ACCOUNT_GONE');
     if (!switchTo(dbName)) startSyncing(sub);
   }
 
@@ -430,23 +437,29 @@ export function wireSyncControls({
   // Another tab changed which database belongs to whom (adopted this tab's guest data, cleared this
   // tab's account): this tab must not keep reading and writing a database that is no longer its own.
   function checkOtherTabs() {
-    if (!entered || !localStorage.getItem(ACCOUNTS_KEY)) return;
+    if (!entered || reloading || reloadPromptOpen || !localStorage.getItem(ACCOUNTS_KEY)) return;
     if (flowRunning) {
       recheckAfterFlow = true;
       return;
     }
     if (accountForDb(activeDbName()).identity === tabIdentity) return;
     stopSyncing();
-    // Carry the sign-in only for an account the table still has (its database re-pointed); a cleared one's token goes.
-    if (!['guest', 'pending'].includes(tabIdentity) && dbForIdentity(tabIdentity)) auth.stashForReload();
-    else auth.discardToken();
-    if (isAtHome(appContainer)) {
+    // Decided at the moment of reloading, so the token sits in storage only across the reload itself.
+    const reloadNow = () => {
+      reloading = true;
+      // Carry the sign-in only for an account the table still has (its database re-pointed); a cleared one's token goes.
+      if (!['guest', 'pending'].includes(tabIdentity) && dbForIdentity(tabIdentity)) auth.stashForReload();
+      else auth.discardToken();
       reload();
+    };
+    if (isAtHome(appContainer)) {
+      reloadNow();
       return;
     }
     // Any answer reloads: unsaved edits here would land in someone else's database.
+    reloadPromptOpen = true;
     ask({ message: '這台裝置的資料剛在其他分頁變更，請重新整理頁面。', buttons: [{ label: '重新整理', value: 'reload', primary: true }] })
-      .finally(() => reload());
+      .finally(reloadNow);
   }
 
   // A frozen or bfcached tab may never get the storage event, so it also checks on waking up.
@@ -463,7 +476,8 @@ export function wireSyncControls({
     resumeApp = showApp;
     const onDone = () => {
       entered = true;
-      setTabIdentity(accountForDb(activeDbName()).identity);
+      // A sign-in already set it (beginSyncing); only a guest or offline entry takes it from the database.
+      if (!syncing) setTabIdentity(accountForDb(activeDbName()).identity);
       showApp();
     };
     // This tab's own identity decides its mode once another tab has changed the device-wide one.
@@ -504,6 +518,12 @@ export function wireSyncControls({
     }
 
     if (mode === 'google') {
+      // A tab opening as guest while another tab's sign-out hasn't written the mode back yet: guest header.
+      if (isOffline() && identity === 'guest') {
+        paintHeader('guest');
+        onDone();
+        return;
+      }
       if (isOffline()) {
         // Starting offline is normal, not an error: the app is local-first and will sync when the
         // network comes back (the 'online' listener above). No popup risk offline either way, so
