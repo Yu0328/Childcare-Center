@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { renderHelpView } from '../src/ui/helpView.js';
-import { HELP_CHAPTERS, HELP_VIDEOS } from '../src/ui/helpContent.js';
+import { HELP_CHAPTERS, HELP_VIDEOS, HELP_VIDEO_OUTDATED } from '../src/ui/helpContent.js';
 
 const phone = () => vi.stubGlobal('matchMedia', query => ({ matches: query.includes('max-width') }));
 const heads = container => [...container.querySelectorAll('.help-ch__head')];
@@ -134,12 +134,12 @@ describe('renderHelpView', () => {
 });
 
 describe('helpView: videos re-recorded 2026-11', () => {
-  it('points at the new videos and notes no chapter as an older screen', async () => {
+  it('points at the new videos and notes only the backup chapter (登出 changed) as an older screen', async () => {
     const { renderHelpView } = await import('../src/ui/helpView.js');
     expect(HELP_VIDEOS.desk.id).toBe('RnWRISdx9Ns');
     expect(HELP_VIDEOS.phone.id).toBe('45E3rnpWprg');
     const container = document.createElement('div');
     await renderHelpView(container, { onBack: () => {}, hosted: true });
-    expect(container.querySelectorAll('.help-video__outdated').length).toBe(0);
+    expect(container.querySelectorAll('.help-video__outdated').length).toBe(HELP_VIDEO_OUTDATED.size * 2); // one note per video (desk + phone)
   });
 });
