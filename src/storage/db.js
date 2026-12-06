@@ -1,4 +1,4 @@
-import { DB_NAME, runRequest, addRecord, putRecord, deleteRecord } from './dbCore.js';
+import { runRequest, addRecord, putRecord, deleteRecord, activeDbName, deleteDatabase } from './dbCore.js';
 import { deleteParentReport, listParentReportsForChild } from './parentReportDb.js';
 import { listMonthlyCoursePlans, updateMonthlyCoursePlan, deleteChildItemOverridesForChild, deleteChildOnlyItemsForChild } from './monthlyPlanDb.js';
 
@@ -45,12 +45,7 @@ export async function deleteChild(id) {
 }
 
 export async function clearAllData() {
-  await new Promise((resolve, reject) => {
-    const request = indexedDB.deleteDatabase(DB_NAME);
-    request.onsuccess = () => resolve();
-    request.onerror = () => reject(request.error);
-    request.onblocked = () => resolve();
-  });
+  await deleteDatabase(activeDbName());
 }
 
 export async function addForm({ childId, tier, period, isNew = false, uid, updatedAt }) {

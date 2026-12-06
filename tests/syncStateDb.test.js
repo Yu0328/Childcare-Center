@@ -47,3 +47,34 @@ describe('syncStateDb', () => {
     expect((await listTombstones()).map(t => t.uid)).toEqual(['fresh']);
   });
 });
+
+describe('syncFolderKey', () => {
+  it('舊資料庫沿用原 key，其他加後綴', async () => {
+    const { syncFolderKey, SYNC_FOLDER_KEY } = await import('../src/storage/syncStateDb.js');
+    const { CENTER } = await import('../src/centers.js');
+    expect(syncFolderKey(CENTER.dbName)).toBe(SYNC_FOLDER_KEY);
+    expect(syncFolderKey('x-db')).toBe(`${SYNC_FOLDER_KEY}:x-db`);
+  });
+
+  it('bindSyncStateToFolder 只清目前資料庫的同步紀錄', async () => {
+    const { bindSyncStateToFolder, writeSyncState, readSyncState } = await import('../src/storage/syncStateDb.js');
+    const { setActiveDbName, activeDbName } = await import('../src/storage/dbCore.js');
+    const original = activeDbName();
+    localStorage.clear();
+    await writeSyncState({ uid: 'main', store: 'children', hash: 'h', fileId: 'f', syncedAt: 'x' });
+    await bindSyncStateToFolder('folder-1');
+    setActiveDbName('x-db');
+    try {
+      await writeSyncState({ uid: 'other', store: 'children', hash: 'h', fileId: 'f', syncedAt: 'x' });
+      await bindSyncStateToFolder('folder-A');
+      await bindSyncStateToFolder('folder-B');
+      expect((await readSyncState()).size).toBe(0);
+    } finally {
+      const { clearAllData } = await import('../src/storage/db.js');
+      await clearAllData();
+      setActiveDbName(original);
+    }
+    expect((await readSyncState()).has('main')).toBe(true);
+    expect(localStorage.getItem(`${(await import('../src/storage/syncStateDb.js')).SYNC_FOLDER_KEY}:x-db`)).toBe('folder-B');
+  });
+});

@@ -3,9 +3,32 @@ import { CENTER } from '../centers.js';
 export const DB_NAME = CENTER.dbName;
 export const DB_VERSION = 4;
 
+// Which database this tab reads and writes. A per-tab variable, not localStorage: two tabs may
+// be signed in as different accounts, and a shared key would let one tab write into the other's data.
+let currentDbName = DB_NAME;
+export function activeDbName() { return currentDbName; }
+export function setActiveDbName(name) { currentDbName = name; }
+
+// Runs fn against another database, then restores. For one-off reads of other accounts' data.
+// shortcut: a write from elsewhere during fn lands in the wrong database; only call on the home screen with no sync running.
+export async function withDatabase(name, fn) {
+  const previous = currentDbName;
+  currentDbName = name;
+  try { return await fn(); } finally { currentDbName = previous; }
+}
+
+export function deleteDatabase(name) {
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.deleteDatabase(name);
+    request.onsuccess = () => resolve();
+    request.onerror = () => reject(request.error);
+    request.onblocked = () => resolve();
+  });
+}
+
 export function openDatabase() {
   return new Promise((resolve, reject) => {
-    const request = indexedDB.open(DB_NAME, DB_VERSION);
+    const request = indexedDB.open(currentDbName, DB_VERSION);
 
     request.onupgradeneeded = () => {
       const db = request.result;

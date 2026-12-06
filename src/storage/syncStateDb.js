@@ -1,4 +1,4 @@
-import { runRequest } from './dbCore.js';
+import { runRequest, activeDbName } from './dbCore.js';
 import { CENTER } from '../centers.js';
 
 // One syncState row per synced thing, keyed by uid: { uid, store, hash, fileId, syncedAt }.
@@ -54,10 +54,19 @@ export const SYNC_FOLDER_KEY = `${CENTER.storagePrefix}-sync-folder-id`;
 // would read "local has it, cloud doesn't, base exists" as a cloud-side delete and wipe every
 // local record, so the state is dropped and this sync runs as a first sync instead (everything
 // local gets uploaded to the new folder).
+// One key per database, so each account's data remembers its own folder. The centre's original
+// database keeps the original key (育英 users' stored folder id must survive).
+export function syncFolderKey(dbName = activeDbName()) {
+  return dbName === CENTER.dbName ? SYNC_FOLDER_KEY : `${SYNC_FOLDER_KEY}:${dbName}`;
+}
+export function readSyncFolderId(dbName) { return localStorage.getItem(syncFolderKey(dbName)); }
+export function clearSyncFolderId(dbName) { localStorage.removeItem(syncFolderKey(dbName)); }
+
 export async function bindSyncStateToFolder(folderId) {
-  const previous = localStorage.getItem(SYNC_FOLDER_KEY);
+  const key = syncFolderKey();
+  const previous = localStorage.getItem(key);
   if (previous && previous !== folderId) {
     await runRequest('syncState', 'readwrite', store => store.clear());
   }
-  localStorage.setItem(SYNC_FOLDER_KEY, folderId);
+  localStorage.setItem(key, folderId);
 }

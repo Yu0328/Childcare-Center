@@ -199,3 +199,49 @@ describe('stored photo format', () => {
     expect(await withReadablePhotos(record)).toBe(record);
   });
 });
+
+describe('依分頁決定資料庫', () => {
+  it('activeDbName 預設是 CENTER.dbName', async () => {
+    const { CENTER } = await import('../src/centers.js');
+    const { activeDbName } = await import('../src/storage/dbCore.js');
+    expect(activeDbName()).toBe(CENTER.dbName);
+  });
+
+  it('setActiveDbName 後讀寫進另一個資料庫', async () => {
+    const { setActiveDbName, activeDbName } = await import('../src/storage/dbCore.js');
+    const { addChild, listChildren, clearAllData } = await import('../src/storage/db.js');
+    const original = activeDbName();
+    await clearAllData();
+    setActiveDbName('x-db');
+    try {
+      await clearAllData();
+      await addChild({ name: '甲', birthDate: '2024-01-01' });
+      setActiveDbName(original);
+      expect((await listChildren()).length).toBe(0);
+      setActiveDbName('x-db');
+      expect((await listChildren()).length).toBe(1);
+      await clearAllData();
+    } finally {
+      setActiveDbName(original);
+    }
+  });
+
+  it('withDatabase 結束（含丟錯）後還原', async () => {
+    const { withDatabase, activeDbName } = await import('../src/storage/dbCore.js');
+    const original = activeDbName();
+    expect(await withDatabase('y-db', async () => activeDbName())).toBe('y-db');
+    expect(activeDbName()).toBe(original);
+    await expect(withDatabase('y-db', async () => { throw new Error('boom'); })).rejects.toThrow('boom');
+    expect(activeDbName()).toBe(original);
+  });
+
+  it('activeDbName 是分頁自己的，不讀 localStorage', async () => {
+    const { activeDbName } = await import('../src/storage/dbCore.js');
+    const before = activeDbName();
+    localStorage.setItem('c-form-active-db', 'other');
+    localStorage.setItem('active-db', 'other');
+    expect(activeDbName()).toBe(before);
+    localStorage.removeItem('c-form-active-db');
+    localStorage.removeItem('active-db');
+  });
+});
