@@ -16,6 +16,7 @@ describe('accounts', () => {
   const touched = new Set();
   beforeEach(() => {
     localStorage.clear();
+    sessionStorage.clear();
     setActiveDbName(CENTER.dbName);
   });
   afterEach(async () => {
@@ -29,6 +30,14 @@ describe('accounts', () => {
     localStorage.setItem(SYNC_MODE_KEY, 'google');
     localStorage.setItem(syncFolderKey(CENTER.dbName), folder);
   }
+
+  it('migrate: 分頁裡留著舊的分頁身分（guest）也以剛轉換出來的身分為準', () => {
+    sessionStorage.setItem(`${CENTER.storagePrefix}-tab-identity`, 'guest');
+    syncedGoogle();
+    initAccounts();
+    expect(currentIdentity()).toBe('pending');
+    expect(activeDbName()).toBe(CENTER.dbName);
+  });
 
   it('migrate: 沒同步過 → 舊資料庫當訪客', () => {
     initAccounts();

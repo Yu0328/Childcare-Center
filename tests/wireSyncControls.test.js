@@ -307,6 +307,10 @@ describe('wireSyncControls', () => {
   });
 
   it('自動更新接續了登入：直接進 App 並開始同步，不顯示選擇畫面', async () => {
+    // This tab was s1 before the reload.
+    initAccounts();
+    await claimAccount({ sub: 's1', name: '小美', ownsFolder: async () => false });
+    sessionStorage.setItem(`${CENTER.storagePrefix}-tab-identity`, 's1'); // as sign-in records it
     writeSyncMode('google');
     const runSync = vi.fn(async () => idleStatus);
     const controls = wire({
@@ -1010,6 +1014,7 @@ describe('wireSyncControls', () => {
     it('自動更新接續登入：用對照表裡這個帳號的名字，不用整台裝置最後登入的名字', async () => {
       initAccounts();
       await claimAccount({ sub: 's1', name: '小美', ownsFolder: async () => false });
+      sessionStorage.setItem(`${CENTER.storagePrefix}-tab-identity`, 's1'); // as sign-in records it
       writeSyncMode('google');
       localStorage.setItem('c-form-sync-name', '阿明'); // another tab signed in s2 meanwhile
       await boot({ auth: { tokenSub: 's1' }, authExtra: { carriedOverReload: () => true } });
@@ -1121,6 +1126,34 @@ describe('wireSyncControls', () => {
       page.controls.dispose();
       otherTabWrites(adoptGuestInOtherTab('s1', '小美'));
       expect(page.reload).not.toHaveBeenCalled();
+    });
+
+    // ── 第三輪：token 只留給還存在、而且是這個分頁的帳號 ──
+    it('另一頁清除了這頁的帳號：重整前丟掉 token，不帶到下一頁', async () => {
+      const stashForReload = vi.fn();
+      const discardToken = vi.fn();
+      const page = await signInFromChoice('s1', { auth: { stashForReload, discardToken } });
+      stashForReload.mockClear();
+      const t = table();
+      delete t.users.s1;
+      otherTabWrites({ ...t, identity: 'guest' });
+      expect(page.reload).toHaveBeenCalled();
+      expect(stashForReload).not.toHaveBeenCalled();
+      expect(discardToken).toHaveBeenCalled();
+    });
+
+    it('帶過來的 token 不是這個分頁的帳號：丟掉它，顯示選擇畫面', async () => {
+      initAccounts();
+      await claimAccount({ sub: 's2', name: '阿明', ownsFolder: async () => false });
+      writeSyncMode('google');
+      sessionStorage.setItem(`${CENTER.storagePrefix}-tab-identity`, 's2');
+      const discardToken = vi.fn();
+      const runSync = vi.fn(async () => idleStatus);
+      await boot({ auth: { tokenSub: 's1', discardToken }, authExtra: { carriedOverReload: () => true }, engine: { runSync } });
+      expect(container.querySelector('[data-action="sign-in-google"]')).toBeTruthy();
+      expect(discardToken).toHaveBeenCalled();
+      expect(runSync).not.toHaveBeenCalled();
+      expect(table().users.s1).toBeUndefined();
     });
   });
 });

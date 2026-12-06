@@ -23,6 +23,8 @@ export function initAccounts() {
     write(readSyncMode() === 'google' && readSyncFolderId(CENTER.dbName)
       ? { identity: 'pending', pendingDb: CENTER.dbName, guestDb: newGuestDb(), users: {} }
       : { identity: 'guest', guestDb: CENTER.dbName, pendingDb: null, users: {} });
+    // A tab identity from before the migration names databases of the old layout: the migrated one wins.
+    rememberTabIdentity(currentIdentity());
   }
   setActiveDbName(dbForIdentity(startIdentity()));
 }

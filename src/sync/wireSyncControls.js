@@ -437,8 +437,9 @@ export function wireSyncControls({
     }
     if (accountForDb(activeDbName()).identity === tabIdentity) return;
     stopSyncing();
-    // Still valid elsewhere in the table (e.g. this account's database re-pointed): stay signed in.
-    auth.stashForReload();
+    // Carry the sign-in only for an account the table still has (its database re-pointed); a cleared one's token goes.
+    if (!['guest', 'pending'].includes(tabIdentity) && dbForIdentity(tabIdentity)) auth.stashForReload();
+    else auth.discardToken();
     if (isAtHome(appContainer)) {
       reload();
       return;
@@ -479,7 +480,9 @@ export function wireSyncControls({
     if (mode === 'google' && auth.carriedOverReload?.() && !isOffline()) {
       const sub = auth.signedInSub();
       // A stash from before accounts existed says nobody's token it is: sign in from the choice screen.
-      if (!sub) {
+      // Nor is a token for an account other than the one this tab opens as, unless it is here to claim old data.
+      if (!sub || (sub !== identity && identity !== 'pending')) {
+        auth.discardToken();
         renderChoice(container, onDone);
         return;
       }
