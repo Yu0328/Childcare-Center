@@ -14,7 +14,7 @@ const idleStatus = {
 // Like the real one, a token belongs to the account userinfo confirmed, and sync gets it by sub.
 function fakeAuthFactory(behavior = {}) {
   return () => {
-    let tokenSub = null;
+    let tokenSub = behavior.tokenSub ?? null;
     const signIn = behavior.signIn || (async () => ({ name: '小美', sub: 's1' }));
     return {
       signIn: async () => {
@@ -355,7 +355,11 @@ describe('wireSyncControls', () => {
       const controls = wireSyncControls({
         clientId: 'test', syncSlot, reload, ask,
         createAuth: () => ({ ...fakeAuthFactory(auth)(), ...authExtra }),
-        createDrive: config => { page.driveAuth = config.auth; return drive; },
+        // The first client made is sync's; ownsFolder fakes get their token through config like the real one.
+        createDrive: config => {
+          page.driveAuth ??= config.auth;
+          return typeof drive === 'function' ? drive(config) : drive;
+        },
         createEngine: config => (typeof engine === 'function' ? engine(config) : fakeEngine(engine)),
       });
       page.controls = controls;
@@ -633,6 +637,34 @@ describe('wireSyncControls', () => {
       await expect(page.driveAuth.getAccessToken()).rejects.toThrow('AUTH_REQUIRED');
     });
 
+    // Like driveClient: asking Drive needs a token, which the getter only gives for the right account.
+    const ownsFolder1 = config => ({
+      ownsFolder: async id => { await config.auth.getAccessToken(); return id === 'folder-1'; },
+    });
+
+    it('舊資料等待主人時登入：用登入帳號的 token 確認資料夾，認領舊資料', async () => {
+      writeSyncMode('google');
+      localStorage.setItem(syncFolderKey(CENTER.dbName), 'folder-1');
+      await addChild({ name: '舊資料', birthDate: '2024-01-01' });
+      await signInFromChoice('s1', { drive: ownsFolder1 });
+      expect(dbForIdentity('s1')).toBe(CENTER.dbName);
+      expect(activeDbName()).toBe(CENTER.dbName);
+      expect((await listChildren()).map(c => c.name)).toEqual(['舊資料']);
+    });
+
+    it('訪客在編輯畫面登入：被擋時說「再登入」', async () => {
+      const ask = fakeAsk();
+      const page = await boot({
+        ask, auth: { signIn: signInAs('s1') },
+        onDone: () => { container.innerHTML = '<div data-screen="editor"></div>'; },
+      });
+      container.querySelector('[data-action="continue-guest"]').click();
+      syncSlot.querySelector('[data-action="sync-sign-in"]').click();
+      await vi.waitFor(() => expect(ask).toHaveBeenCalled());
+      expect(ask.messages()).toEqual(['請先儲存或放棄目前的修改，回到首頁後再登入。']);
+      expect(page.reload).not.toHaveBeenCalled();
+    });
+
     it('自動更新接續登入時，舊資料等待主人：用帶過來的帳號認領後才同步', async () => {
       writeSyncMode('google');
       localStorage.setItem(syncFolderKey(CENTER.dbName), 'folder-1');
@@ -641,9 +673,9 @@ describe('wireSyncControls', () => {
       const renewIfExpiringSoon = vi.fn(() => false);
       const runSync = vi.fn(async () => idleStatus);
       await boot({
-        auth: { renewIfExpiringSoon },
-        authExtra: { carriedOverReload: () => true, signedInSub: () => 's1', getAccessTokenFor: async () => 'tok-s1' },
-        drive: { ownsFolder: async id => id === 'folder-1' },
+        auth: { renewIfExpiringSoon, tokenSub: 's1' },
+        authExtra: { carriedOverReload: () => true },
+        drive: ownsFolder1,
         engine: { runSync },
       });
       expect(dbForIdentity('s1')).toBe(CENTER.dbName);

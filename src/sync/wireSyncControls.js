@@ -37,6 +37,8 @@ export function wireSyncControls({
   let syncSub = null;
   // Sync gets a token only for the account whose data this tab has open.
   const drive = createDrive({ auth: { getAccessToken: () => auth.getAccessTokenFor(syncSub) } });
+  // Claiming old data asks Drive as the account being claimed, before this tab syncs as it.
+  const ownsFolderAs = sub => folderId => createDrive({ auth: { getAccessToken: () => auth.getAccessTokenFor(sub) } }).ownsFolder(folderId);
   let header = null;
   let appContainer = null;
   let resumeApp = null;
@@ -212,7 +214,8 @@ export function wireSyncControls({
       if (offHome()) {
         auth.discardToken();
         restore(before);
-        await ask({ message: '請先儲存或放棄目前的修改，回到首頁後再換帳號。', buttons: OK });
+        const fromGuest = ['guest', 'pending'].includes(currentIdentity());
+        await ask({ message: `請先儲存或放棄目前的修改，回到首頁後再${fromGuest ? '登入' : '換帳號'}。`, buttons: OK });
         return;
       }
       try {
@@ -229,7 +232,7 @@ export function wireSyncControls({
   }
 
   async function changeAccount(sub, name) {
-    let { dbName, isNew } = await claimAccount({ sub, name, ownsFolder: folderId => drive.ownsFolder(folderId) });
+    let { dbName, isNew } = await claimAccount({ sub, name, ownsFolder: ownsFolderAs(sub) });
 
     const guestDb = dbForIdentity('guest');
     if (guestDb !== dbName) {
@@ -384,7 +387,7 @@ export function wireSyncControls({
         return;
       }
       // Usually the account already open; for old data still waiting for its owner, this is where it's claimed.
-      const { dbName } = await claimAccount({ sub, name: readDisplayName(), ownsFolder: folderId => drive.ownsFolder(folderId) });
+      const { dbName } = await claimAccount({ sub, name: readDisplayName(), ownsFolder: ownsFolderAs(sub) });
       setActiveDbName(dbName);
       startSyncing(sub);
       onDone();
