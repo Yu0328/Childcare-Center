@@ -231,5 +231,17 @@ export function createDriveClient({ auth, fetchImpl = (...args) => fetch(...args
     });
   }
 
-  return { ensureFolder, listCloud, uploadRecord, downloadRecord, uploadPhoto, downloadPhoto, trashFile };
+  // A folder someone else shared with this account must not be written into as if it were ours.
+  async function ownsFolder(folderId) {
+    if (!folderId) return false;
+    try {
+      const file = await (await request(`${FILES_URL}/${folderId}?fields=id,ownedByMe`)).json();
+      return file.ownedByMe === true;
+    } catch (error) {
+      if (error.message === 'DRIVE_404') return false;
+      throw error;
+    }
+  }
+
+  return { ownsFolder, ensureFolder, listCloud, uploadRecord, downloadRecord, uploadPhoto, downloadPhoto, trashFile };
 }

@@ -251,3 +251,20 @@ describe('uploadRecord / downloadRecord / trashFile', () => {
     expect(error.message).toBe('DRIVE_403');
   });
 });
+
+describe('ownsFolder', () => {
+  it('ownedByMe 為 true 才算自己的；404 與空值是 false', async () => {
+    const { fetchImpl, calls } = scriptedFetch([
+      { match: '/files/mine', json: { id: 'mine', ownedByMe: true } },
+      { match: '/files/theirs', json: { id: 'theirs', ownedByMe: false } },
+      { match: '/files/gone', status: 404, json: {} },
+    ]);
+    const drive = createDriveClient({ auth, fetchImpl });
+    expect(await drive.ownsFolder('mine')).toBe(true);
+    expect(calls[0].url).toContain('fields=id,ownedByMe');
+    expect(await drive.ownsFolder('theirs')).toBe(false);
+    expect(await drive.ownsFolder('gone')).toBe(false);
+    expect(await drive.ownsFolder(null)).toBe(false);
+    expect(calls).toHaveLength(3);
+  });
+});

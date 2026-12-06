@@ -11,6 +11,7 @@ export const SYNC_MODE_KEY = `${CENTER.storagePrefix}-sync-mode`;
 export const SYNC_NAME_KEY = `${CENTER.storagePrefix}-sync-name`;
 export const RELOAD_TOKEN_KEY = `${CENTER.storagePrefix}-reload-token`;
 const HANDOVER_MIN_LEFT_MS = 5 * 60000;
+const RENEW_BEFORE_MS = 10 * 60000;
 const GIS_SRC = 'https://accounts.google.com/gsi/client';
 const USERINFO_URL = 'https://www.googleapis.com/oauth2/v3/userinfo';
 
@@ -60,6 +61,8 @@ export function createGoogleAuth({
   let tokenClient = null;
   let pending = null;
   let inFlight = null;
+  // Set only while a renew popup is open; its response is verified before it may replace `token`.
+  let renewing = null;
 
   // Picked up and deleted in the same breath, so the token sits in storage only across the reload.
   let carriedOver = false;
@@ -81,6 +84,7 @@ export function createGoogleAuth({
       client_id: clientId,
       scope: SCOPES,
       callback: response => {
+        if (renewing) { renewing.onResponse(response); return; }
         const resolve = pending;
         pending = null;
         if (!resolve) return;
@@ -99,6 +103,7 @@ export function createGoogleAuth({
       // Without this, signIn() awaits forever: the choice screen's button stays disabled and every
       // later header click just re-awaits the same dead in-flight request.
       error_callback: () => {
+        if (renewing) { renewing.onResponse(null); return; }
         const resolve = pending;
         pending = null;
         if (resolve) resolve(null);
@@ -142,7 +147,34 @@ export function createGoogleAuth({
     const name = (profile && (profile.given_name || profile.name)) || '';
     writeSyncMode('google');
     localStorage.setItem(SYNC_NAME_KEY, name);
-    return { name };
+    return { name, sub: (profile && profile.sub) || '' };
+  }
+
+  // Must be called from a click handler: the popup is only allowed inside the user's gesture, so
+  // requestAccessToken runs synchronously here (no await before it). inFlight is held (resolving
+  // null) so isSigningIn() blocks the auto-update reload and a concurrent signIn() shares it
+  // instead of receiving an unverified token. A token for another account is thrown away.
+  function renewIfExpiringSoon(expectedSub) {
+    if (!token || !tokenClient || inFlight || expiresAtMs - Date.now() >= RENEW_BEFORE_MS) return false;
+    inFlight = new Promise(done => {
+      renewing = {
+        onResponse: async response => {
+          try {
+            if (response && response.access_token) {
+              const profile = await fetchUserInfo(response.access_token);
+              if (profile && profile.sub === expectedSub) {
+                token = response.access_token;
+                expiresAtMs = Date.now() + (Number(response.expires_in) || 3600) * 1000 - 60000;
+              }
+            }
+          } catch { /* keep the old token; it still works until it expires */ }
+          renewing = null;
+          done(null);
+        },
+      };
+    }).finally(() => { inFlight = null; });
+    tokenClient.requestAccessToken({ prompt: '', login_hint: expectedSub });
+    return true;
   }
 
   // No silent refresh once the ~1-hour token runs out. prompt: '' still needs a popup, and from a
@@ -175,7 +207,7 @@ export function createGoogleAuth({
   }
 
   return {
-    signIn, getAccessToken, signOut, stashForReload,
+    signIn, getAccessToken, signOut, stashForReload, renewIfExpiringSoon,
     isSignedIn: () => Boolean(token),
     // The popup hides the page; the auto-update must not reload underneath it.
     isSigningIn: () => Boolean(inFlight),
