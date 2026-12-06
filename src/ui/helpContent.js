@@ -794,7 +794,7 @@ const BACKUP = {
       id: 'google-sync',
       title: 'Google 帳號同步',
       webOnly: true,
-      note: '登入 Google 後，上方就不會有「備份」按鈕，資料會自動同步。按「登出」只會停止同步，這台裝置的資料不會刪除。',
+      note: '登入 Google 後，上方就不會有「備份」按鈕，資料會自動同步。按「登出」會停止同步，這台裝置上你的資料不會刪除；也可以選「登出並清除這台裝置上我的資料」（雲端上的資料不受影響）。換其他帳號登入時，會顯示該帳號自己的資料；登出後看到的是未登入時的資料。',
       steps: [
         {
           cap: '打開系統時選「使用 Google 登入」',
@@ -846,7 +846,7 @@ export const HELP_CHAPTERS = [START, CHILDREN_CH, IMPORT, MONTHLY, PARENT_REPORT
 // video is re-uploaded or re-cut, update the id and these times together.
 // Chapters whose part of the video shows an older screen than the app's — add an id when a
 // change outdates that part, drop it once re-recorded (npm run video:desktop / video:phone).
-export const HELP_VIDEO_OUTDATED = new Set();
+export const HELP_VIDEO_OUTDATED = new Set(['backup']);
 export const OUTDATED_NOTE = '此段為舊版畫面，請參考下方文字說明';
 
 export const HELP_VIDEOS = {
