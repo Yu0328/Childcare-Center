@@ -1,5 +1,12 @@
 // src/sync/wireSyncControls.js
-import { setWriteListener } from '../storage/dbCore.js';
+import { setWriteListener, activeDbName, setActiveDbName } from '../storage/dbCore.js';
+import {
+  initAccounts, currentIdentity, dbForIdentity, useGuest, claimAccount,
+  guestDecision, declineGuest, adoptGuest, clearAccount, otherAccounts,
+} from '../storage/accounts.js';
+import { countUnsynced, guestSummary } from './unsynced.js';
+import { askChoice } from '../ui/accountPrompts.js';
+import { isAtHome } from '../app.js';
 import { createGoogleAuth, readSyncMode, readDisplayName, isOffline } from './googleAuth.js';
 import { createDriveClient } from './driveClient.js';
 import { createSyncEngine } from './syncEngine.js';
@@ -21,6 +28,8 @@ export function wireSyncControls({
   wireBackup,
   // Same story for the 加入主畫面 button, which both modes' headers create afresh.
   wireInstall,
+  reload = () => location.reload(),
+  ask = askChoice,
 }) {
   const auth = createAuth({ clientId });
   const drive = createDrive({ auth });
@@ -29,6 +38,11 @@ export function wireSyncControls({
   let resumeApp = null;
   let syncing = false;
   let listenersWired = false;
+  // True once the app has been drawn: from then on, changing database means reloading the page.
+  let entered = false;
+  let flowRunning = false;
+  let expiryPromptOpen = false;
+  let syncSub = null;
   // The only triggers otherwise are a local write, a tab regaining foreground, and coming back
   // online — a tab left open and focused the whole time (exactly how a desk computer tends to
   // sit) never notices another device's changes on its own. This bounds that gap without needing
@@ -56,23 +70,16 @@ export function wireSyncControls({
       name: readDisplayName(),
       status: engine.getStatus(),
       // A failed sign-in throws through to the guest header, which shows its own message.
-      onSignIn: async () => {
-        await auth.signIn();
-        startSyncing();
-      },
-      onSignOut: () => {
-        auth.signOut();
-        syncing = false;
-        setWriteListener(null);
-        paintHeader('guest');
-      },
+      onSignIn: () => signInFlow(),
+      onSignOut: () => signOutFlow(),
       onSyncNow: async () => {
         if (engine.getStatus().error === 'AUTH_EXPIRED') {
           try {
-            await auth.signIn();
+            await signInFlow();
           } catch (err) {
-            return; // cancelled or offline — the header keeps showing 登入已失效 with the same button
+            // cancelled or offline — the header keeps showing 登入已失效 with the same button
           }
+          return;
         }
         return engine.runSync();
       },
@@ -100,15 +107,174 @@ export function wireSyncControls({
     setInterval(() => {
       if (syncing && !document.hidden) engine.scheduleSync();
     }, POLL_INTERVAL_MS);
+    // Capture phase: runs inside the click itself, so Google's renew popup is allowed to open.
+    document.addEventListener('click', () => {
+      if (syncing) auth.renewIfExpiringSoon(syncSub);
+    }, true);
+  }
+
+  function onWrite() {
+    engine.scheduleSync();
+    const expired = !auth.isSignedIn() || engine.getStatus().error === 'AUTH_EXPIRED';
+    // Offline there is no signing in anyway; one reminder at a time however many records a save writes.
+    if (!expired || expiryPromptOpen || isOffline()) return;
+    expiryPromptOpen = true;
+    ask({
+      message: '登入已失效，這筆資料已存在這台裝置上，但還沒同步到雲端。',
+      buttons: [{ label: '重新登入並同步', value: 'resync', primary: true }, { label: '稍後再說', value: 'later' }],
+    }).then(answer => {
+      expiryPromptOpen = false;
+      if (answer === 'resync') return signInFlow();
+    }).catch(() => {});
+  }
+
+  function beginSyncing() {
+    syncing = true;
+    syncSub = currentIdentity();
+    // The design's two triggers: after a save (debounced) and on open / back to foreground.
+    setWriteListener(onWrite);
+    wireListenersOnce();
   }
 
   function startSyncing() {
     paintHeader('google');
-    syncing = true;
-    // The design's two triggers: after a save (debounced) and on open / back to foreground.
-    setWriteListener(() => engine.scheduleSync());
-    wireListenersOnce();
+    beginSyncing();
     engine.runSync();
+  }
+
+  function stopSyncing() {
+    syncing = false;
+    setWriteListener(null);
+  }
+
+  // Reading another database (withDatabase) swaps this tab's database for a moment; a sync
+  // running then would read — and upload — the wrong account's data.
+  async function pauseSyncing() {
+    stopSyncing();
+    while (engine.isBusy?.()) await new Promise(resolve => setTimeout(resolve, 200));
+  }
+
+  // Returns true when the page is reloading into the new database.
+  function switchTo(dbName) {
+    if (dbName === activeDbName()) return false;
+    if (!entered) {
+      setActiveDbName(dbName);
+      return false;
+    }
+    auth.stashForReload();
+    reload();
+    return true;
+  }
+
+  const OK = [{ label: '我知道了', value: 'ok', primary: true }];
+
+  // Changing identity redraws everything, so whatever is open on screen must be saved first.
+  async function blockedByUnsaved(action) {
+    if (!entered || isAtHome(appContainer)) return false;
+    await ask({ message: `請先儲存或放棄目前的修改，回到首頁後再${action}。`, buttons: OK });
+    return true;
+  }
+
+  async function busy(fn) {
+    flowRunning = true;
+    try { return await fn(); } finally { flowRunning = false; }
+  }
+
+  // Every way of signing in (choice screen, guest header, expired login, prompts) comes here.
+  async function signInFlow() {
+    if (await blockedByUnsaved('登入')) return;
+    const { sub, name } = await auth.signIn();
+    await busy(async () => {
+      await pauseSyncing();
+      let { dbName, isNew } = await claimAccount({ sub, name, ownsFolder: folderId => drive.ownsFolder(folderId) });
+
+      const guestDb = dbForIdentity('guest');
+      if (guestDb !== dbName) {
+        const { childCount, recordCount, fingerprint } = await guestSummary(guestDb);
+        if (recordCount > 0 && guestDecision(sub, fingerprint) === 'ask') {
+          const answer = await ask({
+            message: `這台裝置上有未登入時建立的資料（${childCount} 位幼兒），要加入你的帳號嗎？`,
+            buttons: [{ label: '加入我的帳號', value: 'adopt', primary: true }, { label: '不加入', value: 'decline' }],
+          });
+          if (answer === 'adopt') {
+            const result = await adoptGuest(sub, { accountUnsynced: isNew ? 0 : await countUnsynced(dbName) });
+            if (result === 'blocked') {
+              await ask({ message: '你在這台裝置上的資料還沒同步完成，暫時無法加入，下次登入會再詢問。', buttons: OK });
+            } else {
+              dbName = dbForIdentity();
+            }
+          } else if (answer === 'decline') {
+            declineGuest(sub, fingerprint);
+          }
+        }
+      }
+
+      const waiting = [];
+      for (const other of otherAccounts(sub)) {
+        const count = await countUnsynced(other.dbName);
+        if (count > 0) waiting.push(`${other.name}有 ${count} 筆資料還沒同步，存在這台電腦上，請轉告${other.name}回這台電腦登入一次。`);
+      }
+      if (waiting.length) await ask({ message: waiting.join('\n'), buttons: OK });
+
+      if (!switchTo(dbName)) startSyncing();
+    });
+  }
+
+  async function signOutFlow() {
+    if (await blockedByUnsaved('登出')) return;
+    const identity = currentIdentity();
+    const name = readDisplayName();
+    const unsynced = await countUnsynced(activeDbName());
+    let clear = false;
+    if (unsynced > 0) {
+      const answer = await ask({
+        message: `還有 ${unsynced} 筆資料沒同步，要先重新登入同步嗎？`,
+        buttons: [
+          { label: '重新登入並同步', value: 'resync', primary: true },
+          { label: '仍要登出', value: 'signOut' },
+          { label: '取消', value: 'cancel' },
+        ],
+      });
+      if (answer === 'resync') {
+        if (auth.isSignedIn() && engine.getStatus().error !== 'AUTH_EXPIRED') return engine.runSync();
+        return signInFlow();
+      }
+      if (answer !== 'signOut') return;
+    } else {
+      // Only a real account can be cleared, and only with nothing left to sync — clearing deletes the database.
+      const canClear = identity !== 'guest' && identity !== 'pending';
+      const answer = await ask({
+        message: '要登出嗎？',
+        buttons: [
+          { label: '登出', value: 'signOut', primary: true },
+          ...(canClear ? [{ label: '登出並清除這台裝置上我的資料', value: 'clear', danger: true }] : []),
+          { label: '取消', value: 'cancel' },
+        ],
+      });
+      if (answer === 'clear') {
+        const sure = await ask({
+          message: `確定要清除${name}在這台裝置上的資料嗎？雲端上的資料不受影響，下次在這台裝置登入會重新下載。`,
+          buttons: [{ label: '清除', value: 'clear', danger: true }, { label: '取消', value: 'cancel' }],
+        });
+        if (sure !== 'clear') return;
+        clear = true;
+      } else if (answer !== 'signOut') {
+        return;
+      }
+    }
+
+    await busy(async () => {
+      await pauseSyncing();
+      if (clear) {
+        await clearAccount(identity);
+        await ask({
+          message: `已清除這台裝置上${name}的資料。雲端上的資料都還在，下次在這台裝置登入會重新下載。`,
+          buttons: [{ label: '確定', value: 'ok', primary: true }],
+        });
+      }
+      auth.signOut();
+      if (!switchTo(useGuest())) paintHeader('guest');
+    });
   }
 
   // Deliberately not auto-resuming: a silent resume can still need to open a real, visible popup
@@ -120,20 +286,26 @@ export function wireSyncControls({
   function renderChoice(container, onDone) {
     renderSignInChoiceView(container, {
       onGoogle: async () => {
-        await auth.signIn();
-        startSyncing();
+        await signInFlow();
         onDone();
       },
+      // Guest here means the last person is signed out: the guest's own data, never theirs.
       onGuest: () => {
+        switchTo(useGuest());
         paintHeader('guest');
         onDone();
       },
     });
   }
 
-  async function gate(container, { onDone }) {
+  async function gate(container, { onDone: showApp }) {
+    initAccounts();
     appContainer = container;
-    resumeApp = onDone;
+    resumeApp = showApp;
+    const onDone = () => {
+      entered = true;
+      showApp();
+    };
 
     if (needsSignInChoice()) {
       renderChoice(container, onDone);
@@ -155,9 +327,7 @@ export function wireSyncControls({
         // this skips the choice screen and just continues — asking to choose again would block
         // someone from using the app at all until they're back online.
         paintHeader('google');
-        syncing = true;
-        setWriteListener(() => engine.scheduleSync());
-        wireListenersOnce();
+        beginSyncing();
         onDone();
         return;
       }
@@ -169,5 +339,5 @@ export function wireSyncControls({
     onDone();
   }
 
-  return { gate, isBusy: () => engine.isBusy() || Boolean(auth.isSigningIn?.()), prepareReload: () => auth.stashForReload() };
+  return { gate, isBusy: () => flowRunning || engine.isBusy() || Boolean(auth.isSigningIn?.()), prepareReload: () => auth.stashForReload() };
 }
