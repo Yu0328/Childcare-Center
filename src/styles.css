@@ -428,6 +428,14 @@ button {
   background: #cadff8;
 }
 
+.btn--danger {
+  background: var(--danger-bg);
+  color: var(--danger);
+}
+.btn--danger:hover {
+  background: #f6d5d5;
+}
+
 .btn--small {
   padding: 0.35em 0.8em;
   font-size: 0.85rem;

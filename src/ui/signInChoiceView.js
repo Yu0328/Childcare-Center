@@ -1,4 +1,4 @@
-import { readSyncMode, writeSyncMode, isOffline } from '../sync/googleAuth.js';
+import { readSyncMode, writeSyncMode, readDisplayName, isOffline } from '../sync/googleAuth.js';
 import { oneAtATime } from './oneAtATime.js';
 
 export function needsSignInChoice() {
@@ -28,6 +28,8 @@ const CHEVRON =
 // cards as the form-select screen (just 2 cards instead of 5) so the two screens read as one
 // consistent app instead of the choice screen looking like a bolted-on afterthought.
 export function renderSignInChoiceView(container, { onGoogle, onGuest }) {
+  // Name of whoever last signed in here (kept after sign-out) so they can see which account to pick.
+  const lastName = readSyncMode() === 'google' ? readDisplayName() : '';
   container.innerHTML = `
     <div class="type-select-home">
       <h2 class="type-select-home__title">要讓資料在裝置之間自動同步嗎？</h2>
@@ -37,7 +39,7 @@ export function renderSignInChoiceView(container, { onGoogle, onGuest }) {
         <button type="button" class="type-select__option type-select__option--brand" data-action="sign-in-google">
           <span class="type-select__icon">${GOOGLE_ICON}</span>
           <span class="type-select__text">
-            <span class="type-select__title">使用 Google 登入</span>
+            <span class="type-select__title" data-google-title></span>
             <span class="type-select__desc">跨裝置自動同步資料</span>
           </span>
           <span class="type-select__go" aria-hidden="true">${CHEVRON}</span>
@@ -55,6 +57,7 @@ export function renderSignInChoiceView(container, { onGoogle, onGuest }) {
     </div>
   `;
 
+  container.querySelector('[data-google-title]').textContent = lastName ? `使用 Google 登入（${lastName}）` : '使用 Google 登入';
   const googleButton = container.querySelector('[data-action="sign-in-google"]');
   const errorEl = container.querySelector('[data-error]');
 

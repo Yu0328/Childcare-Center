@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { renderSignInChoiceView, needsSignInChoice } from '../src/ui/signInChoiceView.js';
-import { writeSyncMode, readSyncMode } from '../src/sync/googleAuth.js';
+import { writeSyncMode, readSyncMode, SYNC_NAME_KEY } from '../src/sync/googleAuth.js';
 
 describe('needsSignInChoice', () => {
   beforeEach(() => localStorage.clear());
@@ -63,5 +63,23 @@ describe('renderSignInChoiceView', () => {
       expect(container.querySelector('[data-error]').textContent).toBe('登入失敗，請再試一次')
     );
     expect(container.querySelector('[data-action="sign-in-google"]').disabled).toBe(false);
+  });
+});
+
+describe('登入畫面的上次登入名字', () => {
+  it('上次用 Google 登入過，按鈕標題帶名字', () => {
+    localStorage.clear();
+    writeSyncMode('google');
+    localStorage.setItem(SYNC_NAME_KEY, '小明');
+    const c = document.createElement('div');
+    renderSignInChoiceView(c, { onGoogle: () => {}, onGuest: () => {} });
+    expect(c.querySelector('[data-action="sign-in-google"] .type-select__title').textContent).toBe('使用 Google 登入（小明）');
+  });
+
+  it('沒有名字就維持原標題', () => {
+    localStorage.clear();
+    const c = document.createElement('div');
+    renderSignInChoiceView(c, { onGoogle: () => {}, onGuest: () => {} });
+    expect(c.querySelector('[data-action="sign-in-google"] .type-select__title').textContent).toBe('使用 Google 登入');
   });
 });

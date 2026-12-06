@@ -1,0 +1,44 @@
+import { lockBodyScroll, unlockBodyScroll, closeOnBackdropClick } from './formPopup.js';
+
+// One generic choice popup for every account prompt (sign-out, clear, guest merge, expiry
+// reminder). Closing with × or the backdrop resolves 'cancel'. Text goes in via textContent only.
+export function askChoice({ title, message, buttons }) {
+  return new Promise((resolve) => {
+    const dialog = document.createElement('dialog');
+    dialog.className = 'form-popup form-popup--wide install-dialog';
+    dialog.innerHTML = `
+      <button type="button" class="form-popup__close" data-action="close-form-popup" aria-label="關閉">×</button>
+      <div class="entry-form install-dialog__body">
+        <h3 class="install-dialog__title" data-title></h3>
+        <p data-message style="white-space: pre-line"></p>
+        <div class="entry-form__actions install-dialog__actions" data-buttons></div>
+      </div>
+    `;
+    const titleEl = dialog.querySelector('[data-title]');
+    if (title) titleEl.textContent = title; else titleEl.remove();
+    dialog.querySelector('[data-message]').textContent = message;
+
+    let result = 'cancel';
+    const actions = dialog.querySelector('[data-buttons]');
+    for (const b of buttons) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `btn ${b.primary ? 'btn--primary' : b.danger ? 'btn--danger' : 'btn--ghost'}`;
+      btn.dataset.choice = b.value;
+      btn.textContent = b.label;
+      btn.addEventListener('click', () => { result = b.value; dialog.close(); });
+      actions.appendChild(btn);
+    }
+
+    document.body.appendChild(dialog);
+    dialog.querySelector('[data-action="close-form-popup"]').addEventListener('click', () => dialog.close());
+    closeOnBackdropClick(dialog);
+    dialog.addEventListener('close', () => {
+      unlockBodyScroll();
+      dialog.remove();
+      resolve(result);
+    });
+    dialog.showModal();
+    lockBodyScroll();
+  });
+}
