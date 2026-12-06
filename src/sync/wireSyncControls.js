@@ -3,6 +3,7 @@ import { setWriteListener, activeDbName, setActiveDbName } from '../storage/dbCo
 import {
   initAccounts, currentIdentity, dbForIdentity, useGuest, claimAccount, accountForDb,
   guestDecision, declineGuest, adoptGuest, clearAccount, otherAccounts, ACCOUNTS_KEY,
+  startIdentity, rememberTabIdentity,
 } from '../storage/accounts.js';
 import { readSyncFolderId } from '../storage/syncStateDb.js';
 import { countUnsynced, guestSummary } from './unsynced.js';
@@ -13,7 +14,7 @@ import {
 } from './googleAuth.js';
 import { createDriveClient } from './driveClient.js';
 import { createSyncEngine } from './syncEngine.js';
-import { needsSignInChoice, renderSignInChoiceView } from '../ui/signInChoiceView.js';
+import { renderSignInChoiceView } from '../ui/signInChoiceView.js';
 import { renderSyncHeader } from '../ui/syncHeader.js';
 import { renderConflictResolveView } from '../ui/conflictResolveView.js';
 
@@ -51,6 +52,11 @@ export function wireSyncControls({
   let flowRunning = false;
   // Whose data this tab has open ('guest', 'pending' or a sub); another tab re-pointing that database makes it stale.
   let tabIdentity = null;
+  let recheckAfterFlow = false;
+  // Every page-lifetime listener and the poll go through this, so dispose() can remove them (tests).
+  const lifetime = new AbortController();
+  const { signal } = lifetime;
+  let pollTimer = null;
   let expiryPromptOpen = false;
   // The only triggers otherwise are a local write, a tab regaining foreground, and coming back
   // online — a tab left open and focused the whole time (exactly how a desk computer tends to
@@ -113,17 +119,17 @@ export function wireSyncControls({
     listenersWired = true;
     document.addEventListener('visibilitychange', () => {
       if (syncing && !document.hidden) engine.scheduleSync();
-    });
+    }, { signal });
     window.addEventListener('online', () => {
       if (syncing) engine.scheduleSync();
-    });
-    setInterval(() => {
+    }, { signal });
+    pollTimer = setInterval(() => {
       if (syncing && !document.hidden) engine.scheduleSync();
     }, POLL_INTERVAL_MS);
     // Capture phase: runs inside the click itself, so Google's renew popup is allowed to open.
     document.addEventListener('click', () => {
       if (syncing && syncSub !== 'guest' && syncSub !== 'pending') auth.renewIfExpiringSoon(syncSub);
-    }, true);
+    }, { capture: true, signal });
   }
 
   function onWrite() {
@@ -144,7 +150,7 @@ export function wireSyncControls({
   function beginSyncing(sub) {
     syncing = true;
     syncSub = sub;
-    tabIdentity = sub;
+    setTabIdentity(sub);
     // The design's two triggers: after a save (debounced) and on open / back to foreground.
     setWriteListener(onWrite);
     wireListenersOnce();
@@ -169,6 +175,11 @@ export function wireSyncControls({
     while (engine.isBusy?.()) await new Promise(resolve => setTimeout(resolve, 200));
   }
 
+  function setTabIdentity(identity) {
+    tabIdentity = identity;
+    rememberTabIdentity(identity);
+  }
+
   // Returns true when the page is reloading into the new database.
   function switchTo(dbName) {
     if (dbName === activeDbName()) return false;
@@ -176,6 +187,8 @@ export function wireSyncControls({
       setActiveDbName(dbName);
       return false;
     }
+    // The reloaded tab reopens by its own remembered identity: make that the one switched to.
+    rememberTabIdentity(accountForDb(dbName).identity);
     auth.stashForReload();
     reload();
     return true;
@@ -239,7 +252,17 @@ export function wireSyncControls({
         closeBusy();
       }
     } finally {
-      flowRunning = false;
+      endFlow();
+    }
+  }
+
+  // A change from another tab that arrived mid-flow was put off (the flow may have borrowed another
+  // database's name); look at it now.
+  function endFlow() {
+    flowRunning = false;
+    if (recheckAfterFlow) {
+      recheckAfterFlow = false;
+      checkOtherTabs();
     }
   }
 
@@ -250,8 +273,10 @@ export function wireSyncControls({
     if (guestDb !== dbName) {
       const { childCount, recordCount, fingerprint } = await guestSummary(guestDb);
       if (recordCount > 0 && guestDecision(sub, fingerprint) === 'ask' && await mayAdoptGuest(sub, guestDb)) {
+        // With a folder key it is this account's own earlier synced data, not something a guest made.
+        const what = readSyncFolderId(guestDb) ? '你之前同步過的資料' : '未登入時建立的資料';
         const answer = await ask({
-          message: `這台裝置上有未登入時建立的資料（${childCount} 位幼兒），要加入你的帳號嗎？`,
+          message: `這台裝置上有${what}（${childCount} 位幼兒），要加入你的帳號嗎？`,
           buttons: [{ label: '加入我的帳號', value: 'adopt', primary: true }, { label: '不加入', value: 'decline' }],
         });
         if (answer === 'adopt') {
@@ -296,7 +321,7 @@ export function wireSyncControls({
     try {
       next = await signOutSteps();
     } finally {
-      flowRunning = false;
+      endFlow();
     }
     if (next === 'resync') {
       if (auth.isTokenValid() && engine.getStatus().error !== 'AUTH_EXPIRED') return syncNow();
@@ -372,7 +397,7 @@ export function wireSyncControls({
     // Signed out = guest, as before accounts: the next open goes straight to the guest data.
     writeSyncMode('guest');
     syncSub = null;
-    tabIdentity = 'guest';
+    setTabIdentity('guest');
     if (!switchTo(useGuest())) paintHeader('guest');
   }
 
@@ -404,19 +429,30 @@ export function wireSyncControls({
 
   // Another tab changed which database belongs to whom (adopted this tab's guest data, cleared this
   // tab's account): this tab must not keep reading and writing a database that is no longer its own.
+  function checkOtherTabs() {
+    if (!entered || !localStorage.getItem(ACCOUNTS_KEY)) return;
+    if (flowRunning) {
+      recheckAfterFlow = true;
+      return;
+    }
+    if (accountForDb(activeDbName()).identity === tabIdentity) return;
+    stopSyncing();
+    // Still valid elsewhere in the table (e.g. this account's database re-pointed): stay signed in.
+    auth.stashForReload();
+    if (isAtHome(appContainer)) {
+      reload();
+      return;
+    }
+    // Any answer reloads: unsaved edits here would land in someone else's database.
+    ask({ message: '這台裝置的資料剛在其他分頁變更，請重新整理頁面。', buttons: [{ label: '重新整理', value: 'reload', primary: true }] })
+      .finally(() => reload());
+  }
+
+  // A frozen or bfcached tab may never get the storage event, so it also checks on waking up.
   function watchOtherTabs() {
-    window.addEventListener('storage', event => {
-      if (event.key !== ACCOUNTS_KEY || !entered || !localStorage.getItem(ACCOUNTS_KEY)) return;
-      if (accountForDb(activeDbName()).identity === tabIdentity) return;
-      stopSyncing();
-      if (isAtHome(appContainer)) {
-        reload();
-        return;
-      }
-      // Any answer reloads: unsaved edits here would land in someone else's database.
-      ask({ message: '這台裝置的資料剛在其他分頁變更，請重新整理頁面。', buttons: [{ label: '重新整理', value: 'reload', primary: true }] })
-        .finally(() => reload());
-    });
+    window.addEventListener('storage', event => { if (event.key === ACCOUNTS_KEY) checkOtherTabs(); }, { signal });
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) checkOtherTabs(); }, { signal });
+    window.addEventListener('pageshow', event => { if (event.persisted) checkOtherTabs(); }, { signal });
   }
 
   async function gate(container, { onDone: showApp }) {
@@ -426,18 +462,21 @@ export function wireSyncControls({
     resumeApp = showApp;
     const onDone = () => {
       entered = true;
-      tabIdentity = accountForDb(activeDbName()).identity;
+      setTabIdentity(accountForDb(activeDbName()).identity);
       showApp();
     };
+    // This tab's own identity decides its mode once another tab has changed the device-wide one.
+    const identity = startIdentity();
+    const mode = identity === currentIdentity() ? readSyncMode() : (identity === 'guest' ? 'guest' : 'google');
 
-    if (needsSignInChoice()) {
+    if (mode === null) {
       renderChoice(container, onDone);
       return;
     }
 
     // The silent auto-update's reload carried this tab's sign-in over (googleAuth's
     // stashForReload) — no popup risk, the token is already in hand.
-    if (readSyncMode() === 'google' && auth.carriedOverReload?.() && !isOffline()) {
+    if (mode === 'google' && auth.carriedOverReload?.() && !isOffline()) {
       const sub = auth.signedInSub();
       // A stash from before accounts existed says nobody's token it is: sign in from the choice screen.
       if (!sub) {
@@ -461,14 +500,14 @@ export function wireSyncControls({
       return;
     }
 
-    if (readSyncMode() === 'google') {
+    if (mode === 'google') {
       if (isOffline()) {
         // Starting offline is normal, not an error: the app is local-first and will sync when the
         // network comes back (the 'online' listener above). No popup risk offline either way, so
         // this skips the choice screen and just continues — asking to choose again would block
         // someone from using the app at all until they're back online.
         paintHeader('google');
-        beginSyncing(currentIdentity());
+        beginSyncing(identity);
         onDone();
         return;
       }
@@ -480,5 +519,10 @@ export function wireSyncControls({
     onDone();
   }
 
-  return { gate, isBusy: () => flowRunning || engine.isBusy() || Boolean(auth.isSigningIn?.()), prepareReload: () => auth.stashForReload() };
+  return {
+    gate,
+    dispose: () => { lifetime.abort(); clearInterval(pollTimer); },
+    isBusy: () => flowRunning || engine.isBusy() || Boolean(auth.isSigningIn?.()),
+    prepareReload: () => auth.stashForReload(),
+  };
 }

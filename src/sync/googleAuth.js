@@ -12,8 +12,6 @@ export const SYNC_NAME_KEY = `${CENTER.storagePrefix}-sync-name`;
 export const RELOAD_TOKEN_KEY = `${CENTER.storagePrefix}-reload-token`;
 const HANDOVER_MIN_LEFT_MS = 5 * 60000;
 const RENEW_BEFORE_MS = 10 * 60000;
-// A failed or ignored renew must not reopen Google's window on every click (a new tab each time on iPhone).
-const RENEW_RETRY_MS = 60000;
 const GIS_SRC = 'https://accounts.google.com/gsi/client';
 const USERINFO_URL = 'https://www.googleapis.com/oauth2/v3/userinfo';
 
@@ -65,7 +63,9 @@ export function createGoogleAuth({
   let tokenSub = null;
   // The greeting name that came with this token, so a reload carries this account's name, not the device-wide last one.
   let tokenName = null;
-  let lastRenewAtMs = -Infinity;
+  // A failed or ignored renew must not reopen Google's window on later clicks (a new tab each time on
+  // iPhone): one try per token, keyed by its expiry.
+  let renewTriedFor = null;
   let tokenClient = null;
   let pending = null;
   let inFlight = null;
@@ -178,8 +178,8 @@ export function createGoogleAuth({
     // picking another account (signIn would share this renewal and come back cancelled).
     const left = expiresAtMs - Date.now();
     if (!token || !tokenClient || inFlight || left <= 0 || left >= RENEW_BEFORE_MS) return false;
-    if (Date.now() - lastRenewAtMs < RENEW_RETRY_MS) return false;
-    lastRenewAtMs = Date.now();
+    if (renewTriedFor === expiresAtMs) return false;
+    renewTriedFor = expiresAtMs;
     const startedEpoch = epoch;
     inFlight = new Promise(done => {
       renewing = {

@@ -1,10 +1,6 @@
 import { readSyncMode, writeSyncMode, readDisplayName, isOffline } from '../sync/googleAuth.js';
 import { oneAtATime } from './oneAtATime.js';
 
-export function needsSignInChoice() {
-  return readSyncMode() === null;
-}
-
 // Official Google "G" logomark (4-color, per Google's brand guidelines for sign-in buttons —
 // must stay unmodified/unrecolored, unlike this app's other single-tone stroke icons).
 const GOOGLE_ICON = `

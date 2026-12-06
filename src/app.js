@@ -10,7 +10,7 @@ import { renderMonthlyPlanEditorView } from './ui/monthlyPlanEditorView.js';
 import { maybeShowMonthlyPlanNotice } from './ui/monthlyPlanNotice.js';
 import { listMonthlyCoursePlans } from './storage/monthlyPlanDb.js';
 import { renderHelpView } from './ui/helpView.js';
-import { exportBackup, importBackup, importHugeBackupFile, HUGE_IMPORT_THRESHOLD_BYTES } from './storage/backup.js';
+import { exportBackup, importBackup, importHugeBackupFile, HUGE_IMPORT_THRESHOLD_BYTES, ImportRefusedError } from './storage/backup.js';
 import { downloadBlob } from './export/downloadBlob.js';
 import { todayIsoDate } from './domain/ageTier.js';
 import { oneAtATime } from './ui/oneAtATime.js';
@@ -292,9 +292,10 @@ export function wireBackupControls({
   importInput.addEventListener('change', async () => {
     const file = importInput.files[0];
     if (!file) return;
+    const REFUSED = '這台裝置的資料剛在其他分頁變更，請重新整理頁面後再匯入。';
     if (!canImport()) {
       importInput.value = '';
-      showMessage('這台裝置的資料剛在其他分頁變更，請重新整理頁面後再匯入。');
+      showMessage(REFUSED);
       return;
     }
 
@@ -308,17 +309,18 @@ export function wireBackupControls({
       // A file at/above the threshold can't be read via file.text() at all (same V8
       // string-length ceiling exportBackup() used to hit) — stream it instead.
       if (file.size >= HUGE_IMPORT_THRESHOLD_BYTES) {
-        await importHugeBackupFile(file);
+        await importHugeBackupFile(file, { canClear: canImport });
       } else {
         const text = await file.text();
-        await importBackup(text);
+        // Asked again right before the wipe: another tab may have taken this database during the confirm.
+        await importBackup(text, { canClear: canImport });
       }
       showMessage('');
     } catch (err) {
       // Do not reload after a failed import: the store may be half-written and a reload
       // would hide that behind a fresh render.
       importInput.value = '';
-      showMessage(`${IMPORT_FAILED_MESSAGE}（${err?.message || err}）`);
+      showMessage(err instanceof ImportRefusedError ? REFUSED : `${IMPORT_FAILED_MESSAGE}（${err?.message || err}）`);
       return;
     }
 

@@ -7,6 +7,14 @@ import { dbForIdentity, otherAccounts, claimAccount, currentIdentity, initAccoun
 import { syncFolderKey } from '../src/storage/syncStateDb.js';
 import { CENTER } from '../src/centers.js';
 
+// Every instance is disposed after its test, so no listener or interval leaks into the next one.
+const live = [];
+function wire(options) {
+  const controls = wireSyncControls(options);
+  live.push(controls);
+  return controls;
+}
+
 const idleStatus = {
   phase: 'idle', textSyncedAt: null, photoSyncedAt: null, photoPending: 0, needsReview: 0, error: null,
 };
@@ -71,6 +79,7 @@ describe('wireSyncControls', () => {
   const originalShowModal = HTMLDialogElement.prototype.showModal;
   const originalClose = HTMLDialogElement.prototype.close;
   afterEach(() => {
+    for (const controls of live.splice(0)) controls.dispose();
     HTMLDialogElement.prototype.showModal = originalShowModal;
     HTMLDialogElement.prototype.close = originalClose;
   });
@@ -80,6 +89,7 @@ describe('wireSyncControls', () => {
     HTMLDialogElement.prototype.showModal = function () { this.open = true; };
     HTMLDialogElement.prototype.close = function () { this.open = false; this.dispatchEvent(new Event('close')); };
     localStorage.clear();
+    sessionStorage.clear();
     setActiveDbName(CENTER.dbName);
     for (const { name } of await indexedDB.databases()) await deleteDatabase(name);
     container = document.createElement('div');
@@ -91,7 +101,7 @@ describe('wireSyncControls', () => {
   const enterHome = () => { container.innerHTML = '<div data-screen="home"></div>'; };
 
   it('第一次進來時顯示登入選擇畫面，選訪客後才繼續', async () => {
-    const controls = wireSyncControls({
+    const controls = wire({
       clientId: 'test', syncSlot,
       createAuth: fakeAuthFactory(),
       createDrive: () => ({}),
@@ -109,7 +119,7 @@ describe('wireSyncControls', () => {
 
   it('之前選過訪客就直接繼續，不再問', async () => {
     writeSyncMode('guest');
-    const controls = wireSyncControls({
+    const controls = wire({
       clientId: 'test', syncSlot,
       createAuth: fakeAuthFactory(), createDrive: () => ({}), createEngine: () => fakeEngine(),
     });
@@ -127,7 +137,7 @@ describe('wireSyncControls', () => {
     localStorage.setItem('c-form-sync-name', '小美');
     const resume = vi.fn();
     const runSync = vi.fn().mockResolvedValue(idleStatus);
-    const controls = wireSyncControls({
+    const controls = wire({
       clientId: 'test', syncSlot,
       createAuth: fakeAuthFactory({ resume }), createDrive: () => ({}),
       createEngine: () => fakeEngine({ runSync }),
@@ -152,7 +162,7 @@ describe('wireSyncControls', () => {
     const signOut = vi.fn();
     const reload = vi.fn();
     const ask = fakeAsk(['decline']);
-    const controls = wireSyncControls({
+    const controls = wire({
       clientId: 'test', syncSlot, reload, ask,
       createAuth: fakeAuthFactory({ signOut }),
       createDrive: () => ({}), createEngine: () => fakeEngine(),
@@ -172,7 +182,7 @@ describe('wireSyncControls', () => {
     writeSyncMode('google');
     localStorage.setItem('c-form-sync-name', '小美');
     const runSync = vi.fn().mockResolvedValue(idleStatus);
-    const controls = wireSyncControls({
+    const controls = wire({
       clientId: 'test', syncSlot,
       createAuth: fakeAuthFactory(), createDrive: () => ({}),
       createEngine: () => fakeEngine({ runSync }),
@@ -195,7 +205,7 @@ describe('wireSyncControls', () => {
     const runSync = vi.fn().mockResolvedValue(idleStatus);
     let status = idleStatus;
     let fakeEngineRef;
-    const controls = wireSyncControls({
+    const controls = wire({
       clientId: 'test', syncSlot,
       createAuth: fakeAuthFactory({ signIn }), createDrive: () => ({}),
       createEngine: ({ onStatus }) => {
@@ -226,7 +236,7 @@ describe('wireSyncControls', () => {
       writeSyncMode('google');
       localStorage.setItem('c-form-sync-name', '小美');
       const scheduleSync = vi.fn();
-      const controls = wireSyncControls({
+      const controls = wire({
         clientId: 'test', syncSlot,
         createAuth: fakeAuthFactory(), createDrive: () => ({}),
         createEngine: () => fakeEngine({ scheduleSync }),
@@ -244,7 +254,7 @@ describe('wireSyncControls', () => {
 
   it('訪客模式會用剛畫出來的匯出/匯入備份按鈕呼叫 wireBackup', async () => {
     const wireBackup = vi.fn();
-    const controls = wireSyncControls({
+    const controls = wire({
       clientId: 'test', syncSlot,
       createAuth: fakeAuthFactory(), createDrive: () => ({}), createEngine: () => fakeEngine(),
       wireBackup,
@@ -261,7 +271,7 @@ describe('wireSyncControls', () => {
 
   it('每次畫頂端列都用新的「加入主畫面」按鈕和目前模式呼叫 wireInstall', async () => {
     const wireInstall = vi.fn();
-    const controls = wireSyncControls({
+    const controls = wire({
       clientId: 'test', syncSlot,
       createAuth: fakeAuthFactory(), createDrive: () => ({}), createEngine: () => fakeEngine(),
       wireInstall,
@@ -278,7 +288,7 @@ describe('wireSyncControls', () => {
     localStorage.setItem('c-form-sync-name', '小美');
     const scheduleSync = vi.fn();
     const signOut = vi.fn();
-    const controls = wireSyncControls({
+    const controls = wire({
       clientId: 'test', syncSlot, reload: () => {}, ask: fakeAsk(),
       createAuth: fakeAuthFactory({ signOut }),
       createDrive: () => ({}), createEngine: () => fakeEngine({ scheduleSync }),
@@ -299,7 +309,7 @@ describe('wireSyncControls', () => {
   it('自動更新接續了登入：直接進 App 並開始同步，不顯示選擇畫面', async () => {
     writeSyncMode('google');
     const runSync = vi.fn(async () => idleStatus);
-    const controls = wireSyncControls({
+    const controls = wire({
       clientId: 'test', syncSlot,
       createAuth: () => ({ ...fakeAuthFactory()(), carriedOverReload: () => true, signedInSub: () => 's1' }),
       createDrive: () => ({}),
@@ -317,7 +327,7 @@ describe('wireSyncControls', () => {
     writeSyncMode('google');
     const onLine = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
     const runSync = vi.fn(async () => idleStatus);
-    const controls = wireSyncControls({
+    const controls = wire({
       clientId: 'test', syncSlot,
       createAuth: () => ({ ...fakeAuthFactory()(), carriedOverReload: () => true, signedInSub: () => 's1' }),
       createDrive: () => ({}),
@@ -332,7 +342,7 @@ describe('wireSyncControls', () => {
   });
 
   it('Google 登入視窗開著時 isBusy 為真（即使同步引擎閒置）', () => {
-    const controls = wireSyncControls({
+    const controls = wire({
       clientId: 'test', syncSlot,
       createAuth: () => ({ ...fakeAuthFactory()(), isSigningIn: () => true }),
       createDrive: () => ({}),
@@ -343,7 +353,7 @@ describe('wireSyncControls', () => {
 
   it('isBusy／prepareReload 轉給同步引擎／登入', () => {
     const stashForReload = vi.fn();
-    const controls = wireSyncControls({
+    const controls = wire({
       clientId: 'test', syncSlot,
       createAuth: () => ({ ...fakeAuthFactory()(), stashForReload }),
       createDrive: () => ({}),
@@ -364,7 +374,7 @@ describe('wireSyncControls', () => {
       container.innerHTML = '';
       const reload = vi.fn();
       const page = { reload, ask };
-      const controls = wireSyncControls({
+      const controls = wire({
         clientId: 'test', syncSlot, reload, ask, wireBackup,
         createAuth: () => ({ ...fakeAuthFactory(auth)(), ...authExtra }),
         // The first client made is sync's; ownsFolder fakes get their token through config like the real one.
@@ -823,6 +833,7 @@ describe('wireSyncControls', () => {
       try {
         for (const folder of [null, 'folder-1']) {
           localStorage.clear();
+          sessionStorage.clear();
           writeSyncMode('google');
           if (folder) localStorage.setItem(syncFolderKey(CENTER.dbName), folder);
           const ask = fakeAsk(['cancel']);
@@ -859,7 +870,7 @@ describe('wireSyncControls', () => {
       await syncedThenSignedOutBeforeUpdate();
       const ask = fakeAsk(['adopt']);
       await signInFromChoice('s2', { ask, drive: s1OwnsFolder1 });
-      expect(ask.messages().some(m => m.includes('未登入時建立的資料'))).toBe(false);
+      expect(ask.messages().some(m => m.includes('要加入你的帳號'))).toBe(false);
       expect(dbForIdentity('guest')).toBe(CENTER.dbName);
       expect(dbForIdentity('s2')).toBe(`${CENTER.dbName}-u-s2`);
       expect(await namesIn(CENTER.dbName)).toEqual(['舊資料']);
@@ -870,7 +881,7 @@ describe('wireSyncControls', () => {
       await syncedThenSignedOutBeforeUpdate();
       const ask = fakeAsk(['adopt']);
       await signInFromChoice('s1', { ask, drive: s1OwnsFolder1 });
-      expect(ask.messages()[0]).toBe('這台裝置上有未登入時建立的資料（1 位幼兒），要加入你的帳號嗎？');
+      expect(ask.messages()[0]).toBe('這台裝置上有你之前同步過的資料（1 位幼兒），要加入你的帳號嗎？');
       expect(dbForIdentity('s1')).toBe(CENTER.dbName);
       expect(dbForIdentity('guest')).not.toBe(CENTER.dbName);
     });
@@ -879,7 +890,7 @@ describe('wireSyncControls', () => {
       await syncedThenSignedOutBeforeUpdate();
       const ask = fakeAsk(['adopt']);
       await signInFromChoice('s1', { ask, drive: () => ({ ownsFolder: async () => { throw new Error('OFFLINE'); } }) });
-      expect(ask.messages().some(m => m.includes('未登入時建立的資料'))).toBe(false);
+      expect(ask.messages().some(m => m.includes('要加入你的帳號'))).toBe(false);
       expect(dbForIdentity('guest')).toBe(CENTER.dbName);
       expect(table().users.s1.declinedGuest).toBe(null);
     });
@@ -1013,6 +1024,103 @@ describe('wireSyncControls', () => {
       localStorage.setItem('c-form-sync-name', '阿明');
       await boot({ auth: { tokenSub: 's1', signedInName: '小美' }, authExtra: { carriedOverReload: () => true }, drive: ownsFolder1 });
       expect(table().users.s1).toMatchObject({ dbName: CENTER.dbName, name: '小美' });
+    });
+
+    // ── 第二輪修正 ──
+    const adoptGuestInOtherTab = (sub, name) => {
+      const t = table();
+      return { ...t, identity: sub, guestDb: 'next-guest', users: { ...t.users, [sub]: { ...t.users[sub], dbName: t.guestDb, name, declinedGuest: null } } };
+    };
+
+    it('本分頁換帳號途中收到其他分頁的變更：先不理，流程結束後再檢查一次', async () => {
+      writeSyncMode('guest');
+      let cancel;
+      const page = await boot({ auth: { signIn: () => new Promise((_, reject) => { cancel = reject; }) } });
+      syncSlot.querySelector('[data-action="sync-sign-in"]').click();
+      await vi.waitFor(() => expect(cancel).toBeTruthy());
+      otherTabWrites(adoptGuestInOtherTab('s2', '阿明'));
+      expect(page.reload).not.toHaveBeenCalled();
+      cancel(new Error('SIGN_IN_CANCELLED'));
+      await vi.waitFor(() => expect(page.reload).toHaveBeenCalled());
+    });
+
+    it('回到前景或從快取還原時也檢查（凍結的分頁收不到 storage 事件）', async () => {
+      for (const wake of [
+        () => document.dispatchEvent(new Event('visibilitychange')),
+        () => window.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: true })),
+      ]) {
+        localStorage.clear();
+        sessionStorage.clear();
+        writeSyncMode('guest');
+        const page = await boot();
+        localStorage.setItem(ACCOUNTS, JSON.stringify(adoptGuestInOtherTab('s1', '小美'))); // no storage event
+        expect(page.reload).not.toHaveBeenCalled();
+        wake();
+        expect(page.reload).toHaveBeenCalled();
+        page.controls.dispose();
+      }
+    });
+
+    it('因其他分頁變更而重整前，先把登入帶過去', async () => {
+      const stashForReload = vi.fn();
+      const page = await signInFromChoice('s1', { auth: { stashForReload } });
+      stashForReload.mockClear();
+      otherTabWrites(adoptGuestInOtherTab('s1', '小美')); // s1's database is now the old guest one
+      expect(page.reload).toHaveBeenCalled();
+      expect(stashForReload).toHaveBeenCalled();
+      expect(stashForReload.mock.invocationCallOrder[0]).toBeLessThan(page.reload.mock.invocationCallOrder[0]);
+    });
+
+    it('這頁是 A、另一頁登入 B，這頁離線重新整理：仍然打開 A 的資料', async () => {
+      const first = await signInFromChoice('s1');
+      await addChild({ name: 'A的幼兒', birthDate: '2024-01-01' });
+      first.controls.dispose();
+      await claimAccount({ sub: 's2', name: '阿明', ownsFolder: async () => false }); // the other tab
+      localStorage.setItem('c-form-sync-name', '阿明');
+
+      const onLine = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
+      try {
+        await boot();
+        expect(activeDbName()).toBe(`${CENTER.dbName}-u-s1`);
+        expect(syncSlot.querySelector('[data-sync-greeting]').textContent).toContain('小美');
+        expect((await listChildren()).map(c => c.name)).toEqual(['A的幼兒']);
+      } finally { onLine.mockRestore(); }
+    });
+
+    it('這頁是 A、另一頁選了訪客，這頁自動更新重整：仍然是 A 並同步', async () => {
+      const first = await signInFromChoice('s1');
+      first.controls.dispose();
+      writeSyncMode('guest'); // the other tab chose guest on its choice screen
+      const t = table();
+      localStorage.setItem(ACCOUNTS, JSON.stringify({ ...t, identity: 'guest' }));
+
+      const runSync = vi.fn(async () => idleStatus);
+      await boot({ auth: { tokenSub: 's1' }, authExtra: { carriedOverReload: () => true }, engine: { runSync } });
+      expect(activeDbName()).toBe(`${CENTER.dbName}-u-s1`);
+      expect(runSync).toHaveBeenCalled();
+      expect(syncSlot.querySelector('[data-action="sync-sign-out"]')).toBeTruthy();
+    });
+
+    it('這頁換帳號重整後打開的是新帳號，不是重整前的', async () => {
+      const a = await signInFromChoice('s1', { ask: fakeAsk(['signOut']) });
+      await signOutAndReload(a);
+      a.controls.dispose();
+      const b = await signInFromChoice('s2');
+      expect(b.reload).toHaveBeenCalled();
+      b.controls.dispose();
+      const onLine = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
+      try {
+        await boot();
+        expect(activeDbName()).toBe(`${CENTER.dbName}-u-s2`);
+      } finally { onLine.mockRestore(); }
+    });
+
+    it('dispose 之後不再理會其他分頁的變更', async () => {
+      writeSyncMode('guest');
+      const page = await boot();
+      page.controls.dispose();
+      otherTabWrites(adoptGuestInOtherTab('s1', '小美'));
+      expect(page.reload).not.toHaveBeenCalled();
     });
   });
 });

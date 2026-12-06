@@ -278,6 +278,21 @@ describe('wireBackupControls', () => {
     expect(reload).not.toHaveBeenCalled();
   });
 
+  it('確認之後、清除之前再檢查一次 canImport，這時不行就不清除', async () => {
+    await db.addChild({ name: '原本的', birthDate: '2024-01-01' });
+    const answers = [true, false];
+    const reload = vi.fn();
+    wireBackupControls({ exportButton, importInput, confirmImport: () => true, reload, canImport: () => answers.shift() ?? false });
+    setFile('{"version":1,"children":[],"forms":[],"entries":[]}');
+
+    importInput.dispatchEvent(new Event('change'));
+
+    await waitFor(() => header.querySelector('[data-error="backup"]') !== null);
+    expect(header.querySelector('[data-error="backup"]').textContent).toBe('這台裝置的資料剛在其他分頁變更，請重新整理頁面後再匯入。');
+    expect(reload).not.toHaveBeenCalled();
+    expect((await db.listChildren()).map(c => c.name)).toEqual(['原本的']);
+  });
+
   it('reloads after a confirmed, successful import', async () => {
     const importSpy = vi.spyOn(backup, 'importBackup').mockResolvedValueOnce(undefined);
     const reload = vi.fn();
@@ -287,7 +302,7 @@ describe('wireBackupControls', () => {
     importInput.dispatchEvent(new Event('change'));
 
     await waitFor(() => reload.mock.calls.length > 0);
-    expect(importSpy).toHaveBeenCalledWith('{"version":1,"children":[],"forms":[],"entries":[]}');
+    expect(importSpy).toHaveBeenCalledWith('{"version":1,"children":[],"forms":[],"entries":[]}', { canClear: expect.any(Function) });
   });
 });
 

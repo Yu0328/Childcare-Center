@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import {
   createDriveClient, mapWithConcurrency, DriveFormatError, AuthExpiredError, FOLDER_NAME,
 } from '../src/sync/driveClient.js';
@@ -266,5 +266,27 @@ describe('ownsFolder', () => {
     expect(await drive.ownsFolder('gone')).toBe(false);
     expect(await drive.ownsFolder(null)).toBe(false);
     expect(calls).toHaveLength(3);
+  });
+});
+
+describe('Drive 請求逾時', () => {
+  it('30 秒沒有回應就放棄，當成網路錯誤（不是登入失效）', async () => {
+    vi.useFakeTimers();
+    try {
+      const fetchImpl = (url, { signal }) => new Promise((_, reject) => {
+        signal.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
+      });
+      const drive = createDriveClient({ auth, fetchImpl });
+      const result = drive.ownsFolder('folder-1').then(() => 'resolved', error => error);
+      await vi.advanceTimersByTimeAsync(29000);
+      let settled = false;
+      result.then(() => { settled = true; });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1000);
+      const error = await result;
+      expect(error).toBeInstanceOf(Error);
+      expect(error).not.toBeInstanceOf(AuthExpiredError);
+    } finally { vi.useRealTimers(); }
   });
 });

@@ -20,6 +20,8 @@ export const FIRST_SYNC_CONCURRENCY = 16;
 const FILES_URL = 'https://www.googleapis.com/drive/v3/files';
 const UPLOAD_URL = 'https://www.googleapis.com/upload/drive/v3/files';
 const FOLDER_MIME = 'application/vnd.google-apps.folder';
+// A half-dead connection can leave fetch hanging for minutes; sign-in waits behind a 處理中 cover meanwhile.
+const REQUEST_TIMEOUT_MS = 30000;
 
 // Thrown when the cloud folder is not shaped the way this app left it (manifest deleted, or a
 // formatVersion from a newer build). Everything stops: guessing whether the remaining files are
@@ -52,10 +54,24 @@ export async function mapWithConcurrency(items, limit, worker) {
 export function createDriveClient({ auth, fetchImpl = (...args) => fetch(...args) }) {
   async function request(url, options = {}) {
     const token = await auth.getAccessToken();
-    const response = await fetchImpl(url, {
-      ...options,
-      headers: { Authorization: `Bearer ${token}`, ...(options.headers || {}) },
-    });
+    // Uploads are left without a limit: a big photo on a slow line can legitimately take longer.
+    // setTimeout + controller rather than AbortSignal.timeout, which Safari 15 lacks.
+    const controller = options.body ? null : new AbortController();
+    const timer = controller && setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+    let response;
+    try {
+      response = await fetchImpl(url, {
+        ...options,
+        ...(controller ? { signal: controller.signal } : {}),
+        headers: { Authorization: `Bearer ${token}`, ...(options.headers || {}) },
+      });
+    } catch (error) {
+      // Fails like any network error, so sync retries it later and a sign-in shows 登入失敗.
+      if (controller?.signal.aborted) throw new Error('DRIVE_TIMEOUT');
+      throw error;
+    } finally {
+      clearTimeout(timer);
+    }
     // A revoked grant needs the teacher to sign in again, so it shows as the persistent "登入已失效"
     // warning. A rate limit is also a 403 but passes on its own, so it fails like any network error
     // and the next sync retries it.

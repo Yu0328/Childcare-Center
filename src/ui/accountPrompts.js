@@ -45,15 +45,19 @@ export function askChoice({ title, message, buttons }) {
 
 // Covers the page while an account flow has another database open: nothing may be tapped or saved
 // into it meanwhile. No close button, and Esc is refused; the returned function removes it.
+// Chrome closes a modal on a second Esc despite preventDefault, so a close while busy reopens it.
 export function showBusy() {
+  let done = false;
   const dialog = document.createElement('dialog');
   dialog.className = 'form-popup install-dialog';
   dialog.dataset.busy = '';
   dialog.innerHTML = '<div class="entry-form install-dialog__body"><p>處理中，請稍候…</p></div>';
   dialog.addEventListener('cancel', event => event.preventDefault());
+  dialog.addEventListener('close', () => { if (!done) dialog.showModal(); });
   document.body.appendChild(dialog);
   dialog.showModal();
   return () => {
+    done = true;
     dialog.close();
     dialog.remove();
   };

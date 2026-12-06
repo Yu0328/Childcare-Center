@@ -379,7 +379,7 @@ describe('分帳號修正：到期判斷、續期節流、交接名字', () => {
     } finally { vi.useRealTimers(); }
   });
 
-  it('續期失敗後 60 秒內不再開續期視窗，過了才再試', async () => {
+  it('同一個 token 續期失敗過就不再試；換了新 token 才會再續期', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     try {
       const { gis, auth } = await signedIn();
@@ -387,12 +387,17 @@ describe('分帳號修正：到期判斷、續期節流、交接名字', () => {
       expect(auth.renewIfExpiringSoon('sub-1')).toBe(true);
       gis.fail({ type: 'popup_closed' });
       await vi.waitFor(() => expect(auth.isSigningIn()).toBe(false));
-      vi.setSystemTime(Date.now() + 30000);
+      vi.setSystemTime(Date.now() + 5 * 60000);
       expect(auth.renewIfExpiringSoon('sub-1')).toBe(false);
       expect(gis.calls).toHaveLength(2);
-      vi.setSystemTime(Date.now() + 31000);
+
+      // A fresh sign-in gives a new token, which may be renewed again near its own expiry.
+      const p = auth.signIn();
+      await vi.waitFor(() => expect(gis.calls).toHaveLength(3));
+      gis.respond({ access_token: 'tok-3', expires_in: 3600 });
+      await p;
+      vi.setSystemTime(Date.now() + 3600000 - 60000 - 9 * 60000);
       expect(auth.renewIfExpiringSoon('sub-1')).toBe(true);
-      expect(gis.calls).toHaveLength(3);
     } finally { vi.useRealTimers(); }
   });
 

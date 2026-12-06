@@ -8,6 +8,9 @@ import { CENTER } from '../centers.js';
 // Data is never copied between databases, only re-pointed here.
 export const ACCOUNTS_KEY = `${CENTER.storagePrefix}-accounts`;
 
+// This tab's own identity, so reloading this tab reopens its account rather than whichever one another tab signed in last.
+const TAB_IDENTITY_KEY = `${CENTER.storagePrefix}-tab-identity`;
+
 function read() { return JSON.parse(localStorage.getItem(ACCOUNTS_KEY)); }
 function write(table) { localStorage.setItem(ACCOUNTS_KEY, JSON.stringify(table)); }
 // A guest database can be adopted by an account, so the next guest needs a fresh name.
@@ -21,7 +24,18 @@ export function initAccounts() {
       ? { identity: 'pending', pendingDb: CENTER.dbName, guestDb: newGuestDb(), users: {} }
       : { identity: 'guest', guestDb: CENTER.dbName, pendingDb: null, users: {} });
   }
-  setActiveDbName(dbForIdentity());
+  setActiveDbName(dbForIdentity(startIdentity()));
+}
+
+export function rememberTabIdentity(identity) {
+  try { sessionStorage.setItem(TAB_IDENTITY_KEY, identity); } catch { /* storage blocked: falls back to the device-wide identity */ }
+}
+
+// The identity this tab had before its reload, if the table still has it; else the device-wide one.
+export function startIdentity() {
+  let saved = null;
+  try { saved = sessionStorage.getItem(TAB_IDENTITY_KEY); } catch { /* as above */ }
+  return saved && dbForIdentity(saved) ? saved : currentIdentity();
 }
 
 export function currentIdentity() { return read().identity; }

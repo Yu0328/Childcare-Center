@@ -1,16 +1,6 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { renderSignInChoiceView, needsSignInChoice } from '../src/ui/signInChoiceView.js';
+import { renderSignInChoiceView } from '../src/ui/signInChoiceView.js';
 import { writeSyncMode, readSyncMode, SYNC_NAME_KEY } from '../src/sync/googleAuth.js';
-
-describe('needsSignInChoice', () => {
-  beforeEach(() => localStorage.clear());
-
-  it('沒選過時要問，選過之後不再問', () => {
-    expect(needsSignInChoice()).toBe(true);
-    writeSyncMode('guest');
-    expect(needsSignInChoice()).toBe(false);
-  });
-});
 
 describe('renderSignInChoiceView', () => {
   let container;

@@ -52,4 +52,17 @@ describe('askChoice', () => {
     close();
     expect(document.querySelector('dialog[data-busy]')).toBeNull();
   });
+
+  it('showBusy：按兩次 Esc（瀏覽器硬是關掉）也會再打開，直到呼叫關閉函式', () => {
+    const close = showBusy();
+    const dialog = document.querySelector('dialog[data-busy]');
+    for (let i = 0; i < 2; i += 1) {
+      dialog.dispatchEvent(new Event('cancel', { cancelable: true }));
+      dialog.close(); // what Chrome does on the second Esc despite preventDefault
+    }
+    expect(dialog.open).toBe(true);
+    expect(dialog.isConnected).toBe(true);
+    close();
+    expect(document.querySelector('dialog[data-busy]')).toBeNull();
+  });
 });

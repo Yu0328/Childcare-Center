@@ -376,12 +376,16 @@ function validateBackupShape(data) {
   }
 }
 
-async function importParsedBackup(data) {
+// Thrown when the caller's canClear says no right before the wipe (another tab took over this database).
+export class ImportRefusedError extends Error {}
+
+async function importParsedBackup(data, canClear = () => true) {
   if (data.version !== 1 && data.version !== 2 && data.version !== 3) {
     throw new Error(`Unsupported backup version: ${data.version}`);
   }
   validateBackupShape(data);
 
+  if (!canClear()) throw new ImportRefusedError('IMPORT_REFUSED');
   await clearAllData();
 
   const childIdMap = await importV1Or2Children(data);
@@ -393,9 +397,9 @@ async function importParsedBackup(data) {
   }
 }
 
-export async function importBackup(json) {
+export async function importBackup(json, { canClear } = {}) {
   const data = JSON.parse(json);
-  await importParsedBackup(data);
+  await importParsedBackup(data, canClear);
 }
 
 // Reading a huge backup file the normal way (`file.text()` then `JSON.parse`) hits the same V8
@@ -408,7 +412,7 @@ export async function importBackup(json) {
 // successfully in the first place, so there's no old-format case to support here.
 export const HUGE_IMPORT_THRESHOLD_BYTES = 400 * 1024 * 1024;
 
-export async function importHugeBackupFile(file) {
+export async function importHugeBackupFile(file, { canClear } = {}) {
   const marker = ',"highlightEntries":[';
   const reader = file.stream().pipeThrough(new TextDecoderStream()).getReader();
 
@@ -485,5 +489,5 @@ export async function importHugeBackupFile(file) {
   }
 
   const data = { ...JSON.parse(prefix + suffix), highlightEntries };
-  await importParsedBackup(data);
+  await importParsedBackup(data, canClear);
 }
