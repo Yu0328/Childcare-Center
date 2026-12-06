@@ -299,6 +299,12 @@ export function createSyncEngine({ drive, resolveConflicts, onStatus = () => {},
     }, debounceMs);
   }
 
+  // Signing in may change whose token is held; a queued sync must not wake up into that.
+  function cancelScheduled() {
+    if (debounceTimer) clearTimeout(debounceTimer);
+    debounceTimer = null;
+  }
+
   // The silent auto-update holds off while this is true, so a reload never cuts a Drive upload short.
-  return { runSync, scheduleSync, getStatus: () => status, isBusy: () => Boolean(running || debounceTimer) };
+  return { runSync, scheduleSync, cancelScheduled, getStatus: () => status, isBusy: () => Boolean(running || debounceTimer) };
 }

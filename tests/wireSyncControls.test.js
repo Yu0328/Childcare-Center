@@ -11,16 +11,30 @@ const idleStatus = {
   phase: 'idle', textSyncedAt: null, photoSyncedAt: null, photoPending: 0, needsReview: 0, error: null,
 };
 
+// Like the real one, a token belongs to the account userinfo confirmed, and sync gets it by sub.
 function fakeAuthFactory(behavior = {}) {
-  return () => ({
-    signIn: behavior.signIn || (async () => ({ name: '小美', sub: 's1' })),
-    resume: behavior.resume || (async () => ({ name: '小美' })),
-    getAccessToken: async () => 'tok',
-    signOut: behavior.signOut || (() => {}),
-    isSignedIn: behavior.isSignedIn || (() => true),
-    stashForReload: behavior.stashForReload || (() => {}),
-    renewIfExpiringSoon: behavior.renewIfExpiringSoon || (() => false),
-  });
+  return () => {
+    let tokenSub = null;
+    const signIn = behavior.signIn || (async () => ({ name: '小美', sub: 's1' }));
+    return {
+      signIn: async () => {
+        const result = await signIn();
+        tokenSub = result.sub;
+        return result;
+      },
+      resume: behavior.resume || (async () => ({ name: '小美' })),
+      getAccessTokenFor: async sub => {
+        if (sub && sub === tokenSub) return `tok-${sub}`;
+        throw new Error('AUTH_REQUIRED');
+      },
+      signedInSub: () => tokenSub,
+      discardToken: () => { tokenSub = null; behavior.discardToken?.(); },
+      signOut: () => { tokenSub = null; behavior.signOut?.(); },
+      isSignedIn: behavior.isSignedIn || (() => true),
+      stashForReload: behavior.stashForReload || (() => {}),
+      renewIfExpiringSoon: behavior.renewIfExpiringSoon || (() => false),
+    };
+  };
 }
 
 function fakeEngine(overrides = {}) {
@@ -28,6 +42,8 @@ function fakeEngine(overrides = {}) {
     runSync: overrides.runSync || (async () => idleStatus),
     scheduleSync: overrides.scheduleSync || (() => {}),
     getStatus: overrides.getStatus || (() => idleStatus),
+    cancelScheduled: overrides.cancelScheduled || (() => {}),
+    isBusy: () => false,
   };
 }
 
@@ -273,7 +289,7 @@ describe('wireSyncControls', () => {
     const runSync = vi.fn(async () => idleStatus);
     const controls = wireSyncControls({
       clientId: 'test', syncSlot,
-      createAuth: () => ({ ...fakeAuthFactory()(), carriedOverReload: () => true }),
+      createAuth: () => ({ ...fakeAuthFactory()(), carriedOverReload: () => true, signedInSub: () => 's1' }),
       createDrive: () => ({}),
       createEngine: () => fakeEngine({ runSync }),
     });
@@ -291,7 +307,7 @@ describe('wireSyncControls', () => {
     const runSync = vi.fn(async () => idleStatus);
     const controls = wireSyncControls({
       clientId: 'test', syncSlot,
-      createAuth: () => ({ ...fakeAuthFactory()(), carriedOverReload: () => true }),
+      createAuth: () => ({ ...fakeAuthFactory()(), carriedOverReload: () => true, signedInSub: () => 's1' }),
       createDrive: () => ({}),
       createEngine: () => fakeEngine({ runSync }),
     });
@@ -331,17 +347,20 @@ describe('wireSyncControls', () => {
     const accounts = { s1: '小美', s2: '阿明' };
 
     // One page load: a fresh wireSyncControls + gate, as after a real reload.
-    async function boot({ ask = fakeAsk(), onDone = enterHome, auth = {}, engine = {} } = {}) {
+    async function boot({ ask = fakeAsk(), onDone = enterHome, auth = {}, authExtra = {}, engine = {}, drive = {} } = {}) {
       syncSlot.innerHTML = '';
       container.innerHTML = '';
       const reload = vi.fn();
+      const page = { reload, ask };
       const controls = wireSyncControls({
         clientId: 'test', syncSlot, reload, ask,
-        createAuth: fakeAuthFactory(auth), createDrive: () => ({}),
+        createAuth: () => ({ ...fakeAuthFactory(auth)(), ...authExtra }),
+        createDrive: config => { page.driveAuth = config.auth; return drive; },
         createEngine: config => (typeof engine === 'function' ? engine(config) : fakeEngine(engine)),
       });
+      page.controls = controls;
       await controls.gate(container, { onDone });
-      return { controls, reload, ask };
+      return page;
     }
     // Like the real signIn, which also keeps the name for the greeting.
     const signInAs = sub => async () => {
@@ -473,7 +492,7 @@ describe('wireSyncControls', () => {
     it('有沒同步的資料時登出提示不提供清除', async () => {
       const signOut = vi.fn();
       const ask = fakeAsk(['cancel']);
-      await signInFromChoice('s1', { ask, auth: { signOut } });
+      const page = await signInFromChoice('s1', { ask, auth: { signOut } });
       await addChild({ name: 'A的幼兒', birthDate: '2024-01-01' });
       syncSlot.querySelector('[data-action="sync-sign-out"]').click();
       await vi.waitFor(() => expect(ask).toHaveBeenCalled());
@@ -481,7 +500,8 @@ describe('wireSyncControls', () => {
       const [{ message, buttons }] = ask.mock.calls[0];
       expect(message).toBe('還有 1 筆資料沒同步，要先重新登入同步嗎？');
       expect(buttons.map(b => b.label)).toEqual(['重新登入並同步', '仍要登出', '取消']);
-      await Promise.resolve();
+      await ask.mock.results[0].value;
+      await vi.waitFor(() => expect(page.controls.isBusy()).toBe(false));
       expect(signOut).not.toHaveBeenCalled();
     });
 
@@ -533,6 +553,131 @@ describe('wireSyncControls', () => {
       renewIfExpiringSoon.mockClear();
       document.body.click();
       expect(renewIfExpiringSoon).toHaveBeenCalledWith('s1');
+    });
+    it('排著要同步時換成別的帳號登入：取消排隊，A 的資料拿不到 B 的 token', async () => {
+      let signedIn = true;
+      const order = [];
+      const subs = ['s1', 's2'];
+      const ask = fakeAsk(['resync']);
+      const page = await boot({
+        ask,
+        auth: {
+          isSignedIn: () => signedIn,
+          signIn: async () => { order.push('signIn'); return signInAs(subs.shift())(); },
+        },
+        engine: { cancelScheduled: () => order.push('cancel'), scheduleSync: () => order.push('schedule') },
+      });
+      await clickSignIn(container, syncSlot);
+      await expect(page.driveAuth.getAccessToken()).resolves.toBe('tok-s1');
+
+      order.length = 0;
+      signedIn = false; // expired: the save below queues a sync and asks to sign in again
+      await addChild({ name: 'A的幼兒', birthDate: '2024-01-01' });
+      await vi.waitFor(() => expect(page.reload).toHaveBeenCalled());
+      expect(order.slice(0, 3)).toEqual(['schedule', 'cancel', 'signIn']);
+      // B's token is held now, but this tab still has A's data open.
+      await expect(page.driveAuth.getAccessToken()).rejects.toThrow('AUTH_REQUIRED');
+    });
+
+    it('在編輯畫面重新登入同一個帳號：照常登入並同步', async () => {
+      const runSync = vi.fn(async () => idleStatus);
+      let status = idleStatus;
+      let expire;
+      const ask = fakeAsk();
+      const page = await boot({
+        ask,
+        auth: { signIn: signInAs('s1') },
+        onDone: () => { container.innerHTML = '<div data-screen="editor"></div>'; },
+        engine: ({ onStatus }) => {
+          expire = () => { status = { ...idleStatus, phase: 'auth', error: 'AUTH_EXPIRED' }; onStatus(status); };
+          return fakeEngine({ runSync, getStatus: () => status });
+        },
+      });
+      await clickSignIn(container, syncSlot);
+      expire();
+      syncSlot.querySelector('[data-action="sync-now"]').click();
+      await vi.waitFor(() => expect(runSync).toHaveBeenCalledTimes(2));
+      expect(ask).not.toHaveBeenCalled();
+      expect(page.reload).not.toHaveBeenCalled();
+    });
+
+    it('在編輯畫面重新登入選到別的帳號：不換人，也不用那個 token', async () => {
+      const runSync = vi.fn(async () => idleStatus);
+      const discardToken = vi.fn();
+      const subs = ['s1', 's2'];
+      let status = idleStatus;
+      let expire;
+      const ask = fakeAsk();
+      const page = await boot({
+        ask,
+        auth: { signIn: async () => signInAs(subs.shift())(), discardToken },
+        onDone: () => { container.innerHTML = '<div data-screen="editor"></div>'; },
+        engine: ({ onStatus }) => {
+          expire = () => { status = { ...idleStatus, phase: 'auth', error: 'AUTH_EXPIRED' }; onStatus(status); };
+          return fakeEngine({ runSync, getStatus: () => status });
+        },
+      });
+      await clickSignIn(container, syncSlot);
+      expire();
+      syncSlot.querySelector('[data-action="sync-now"]').click();
+      await vi.waitFor(() => expect(ask).toHaveBeenCalled());
+
+      expect(ask.messages()).toEqual(['請先儲存或放棄目前的修改，回到首頁後再換帳號。']);
+      expect(discardToken).toHaveBeenCalled();
+      expect(page.reload).not.toHaveBeenCalled();
+      expect(runSync).toHaveBeenCalledTimes(1);
+      expect(dbForIdentity()).toBe(`${CENTER.dbName}-u-s1`);
+      expect(activeDbName()).toBe(`${CENTER.dbName}-u-s1`);
+      expect(localStorage.getItem('c-form-sync-name')).toBe('小美');
+      expect(syncSlot.querySelector('[data-sync-greeting]').textContent).toContain('小美');
+      await expect(page.driveAuth.getAccessToken()).rejects.toThrow('AUTH_REQUIRED');
+    });
+
+    it('自動更新接續登入時，舊資料等待主人：用帶過來的帳號認領後才同步', async () => {
+      writeSyncMode('google');
+      localStorage.setItem(syncFolderKey(CENTER.dbName), 'folder-1');
+      localStorage.setItem('c-form-sync-name', '小美');
+      await addChild({ name: '舊資料', birthDate: '2024-01-01' });
+      const renewIfExpiringSoon = vi.fn(() => false);
+      const runSync = vi.fn(async () => idleStatus);
+      await boot({
+        auth: { renewIfExpiringSoon },
+        authExtra: { carriedOverReload: () => true, signedInSub: () => 's1', getAccessTokenFor: async () => 'tok-s1' },
+        drive: { ownsFolder: async id => id === 'folder-1' },
+        engine: { runSync },
+      });
+      expect(dbForIdentity('s1')).toBe(CENTER.dbName);
+      expect(activeDbName()).toBe(CENTER.dbName);
+      expect(runSync).toHaveBeenCalled();
+      document.body.click();
+      expect(renewIfExpiringSoon).toHaveBeenCalledWith('s1');
+    });
+
+    it('自動更新帶過來的登入沒有帳號編號：顯示選擇畫面，不同步', async () => {
+      writeSyncMode('google');
+      const runSync = vi.fn(async () => idleStatus);
+      await boot({ authExtra: { carriedOverReload: () => true, signedInSub: () => null }, engine: { runSync } });
+      expect(container.querySelector('[data-action="sign-in-google"]')).toBeTruthy();
+      expect(runSync).not.toHaveBeenCalled();
+    });
+
+    it('訪客或等待主人的身分登出時沒有「清除」選項', async () => {
+      const onLine = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
+      try {
+        for (const folder of [null, 'folder-1']) {
+          localStorage.clear();
+          writeSyncMode('google');
+          if (folder) localStorage.setItem(syncFolderKey(CENTER.dbName), folder);
+          const ask = fakeAsk(['cancel']);
+          await boot({ ask }); // offline google mode: straight into the app
+          syncSlot.querySelector('[data-action="sync-sign-out"]').click();
+          await vi.waitFor(() => expect(ask).toHaveBeenCalled());
+          expect(ask.mock.calls[0][0].message).toBe('要登出嗎？');
+          expect(ask.mock.calls[0][0].buttons.map(b => b.value)).toEqual(['signOut', 'cancel']);
+        }
+      } finally {
+        onLine.mockRestore();
+      }
     });
   });
 });

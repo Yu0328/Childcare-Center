@@ -305,4 +305,41 @@ describe('登入回傳 sub 與自動續期', () => {
     expect(readSyncMode()).toBe(null);
     expect(auth.isSignedIn()).toBe(false);
   });
+
+  it('同步拿 token 要指定帳號：別的帳號、還沒確認是誰的都拿不到', async () => {
+    const { gis, auth, fetchUserInfo } = await signedIn();
+    await expect(auth.getAccessTokenFor('sub-1')).resolves.toBe('tok-1');
+    await expect(auth.getAccessTokenFor('sub-2')).rejects.toBeInstanceOf(AuthExpiredError);
+    await expect(auth.getAccessTokenFor(undefined)).rejects.toBeInstanceOf(AuthExpiredError);
+
+    // Switching account: while userinfo is still answering, the new token is nobody's.
+    let answer;
+    fetchUserInfo.mockImplementationOnce(() => new Promise(resolve => { answer = resolve; }));
+    const p = auth.signIn();
+    await vi.waitFor(() => expect(gis.calls).toHaveLength(2));
+    gis.respond({ access_token: 'tok-b', expires_in: 3600 });
+    await vi.waitFor(() => expect(answer).toBeTruthy());
+    await expect(auth.getAccessTokenFor('sub-1')).rejects.toBeInstanceOf(AuthExpiredError);
+    answer({ given_name: 'B', sub: 'sub-2' });
+    await p;
+    await expect(auth.getAccessTokenFor('sub-2')).resolves.toBe('tok-b');
+    expect(auth.signedInSub()).toBe('sub-2');
+  });
+
+  it('重新整理交接時帶著帳號編號', async () => {
+    const { auth } = await signedIn();
+    auth.stashForReload();
+    const next = createGoogleAuth({ clientId: 'c', loadGis: fakeGis().loadGis });
+    expect(next.signedInSub()).toBe('sub-1');
+    await expect(next.getAccessTokenFor('sub-1')).resolves.toBe('tok-1');
+  });
+
+  it('discardToken 丟掉 token 但不改登入方式', async () => {
+    const { auth } = await signedIn();
+    auth.discardToken();
+    expect(readSyncMode()).toBe('google');
+    expect(auth.isSignedIn()).toBe(false);
+    expect(auth.signedInSub()).toBe(null);
+    await expect(auth.getAccessTokenFor('sub-1')).rejects.toBeInstanceOf(AuthExpiredError);
+  });
 });

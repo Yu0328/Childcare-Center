@@ -58,6 +58,9 @@ export function createGoogleAuth({
 }) {
   let token = null;
   let expiresAtMs = 0;
+  // Whose token this is, set only once userinfo confirmed it. Sync asks for a token by sub, so one
+  // account's data can never travel with another account's token.
+  let tokenSub = null;
   let tokenClient = null;
   let pending = null;
   let inFlight = null;
@@ -75,6 +78,7 @@ export function createGoogleAuth({
     if (saved && saved.token && saved.expiresAtMs > Date.now()) {
       token = saved.token;
       expiresAtMs = saved.expiresAtMs;
+      tokenSub = saved.sub || null;
       carriedOver = true;
     }
   } catch { /* storage blocked or garbled: start signed out, as before */ }
@@ -92,12 +96,12 @@ export function createGoogleAuth({
         if (!resolve) return;
         if (response && response.access_token) {
           token = response.access_token;
+          tokenSub = null; // not anyone's until signIn checks userinfo
           // Expire a minute early so a request never leaves with a token that dies in flight.
           expiresAtMs = Date.now() + (Number(response.expires_in) || 3600) * 1000 - 60000;
           resolve(response.access_token);
         } else {
-          token = null;
-          expiresAtMs = 0;
+          dropToken();
           resolve(null);
         }
       },
@@ -148,10 +152,10 @@ export function createGoogleAuth({
     // Falls back to the full name on the rare account that doesn't populate it.
     // The sub names this account's local database; an empty one would make everyone share a DB.
     if (!profile || !profile.sub) {
-      token = null;
-      expiresAtMs = 0;
+      dropToken();
       throw new Error('SIGN_IN_NO_SUB');
     }
+    tokenSub = profile.sub;
     const name = (profile && (profile.given_name || profile.name)) || '';
     writeSyncMode('google');
     localStorage.setItem(SYNC_NAME_KEY, name);
@@ -196,12 +200,23 @@ export function createGoogleAuth({
     throw new AuthExpiredError('AUTH_REQUIRED');
   }
 
-  function signOut() {
-    // Signing out pauses syncing; it must not touch IndexedDB. This is the teacher's own device,
-    // and wiping the local copy on logout would turn a "先暫停" into data loss.
+  // What sync uses: a token for any other account (or an unverified one) counts as no token.
+  async function getAccessTokenFor(sub) {
+    if (sub && tokenSub === sub) return getAccessToken();
+    throw new AuthExpiredError('AUTH_REQUIRED');
+  }
+
+  function dropToken() {
     epoch += 1;
     token = null;
     expiresAtMs = 0;
+    tokenSub = null;
+  }
+
+  function signOut() {
+    // Signing out pauses syncing; it must not touch IndexedDB. This is the teacher's own device,
+    // and wiping the local copy on logout would turn a "先暫停" into data loss.
+    dropToken();
     clearSyncMode();
   }
 
@@ -212,12 +227,15 @@ export function createGoogleAuth({
   function stashForReload() {
     if (!token || expiresAtMs - Date.now() < HANDOVER_MIN_LEFT_MS) return;
     try {
-      sessionStorage.setItem(RELOAD_TOKEN_KEY, JSON.stringify({ token, expiresAtMs }));
+      sessionStorage.setItem(RELOAD_TOKEN_KEY, JSON.stringify({ token, expiresAtMs, sub: tokenSub }));
     } catch { /* storage blocked: the teacher just sees the choice screen */ }
   }
 
   return {
-    signIn, getAccessToken, signOut, stashForReload, renewIfExpiringSoon,
+    signIn, getAccessToken, getAccessTokenFor, signOut, stashForReload, renewIfExpiringSoon,
+    // Drops the token but keeps the sync mode: a sign-in the app refused to use.
+    discardToken: dropToken,
+    signedInSub: () => tokenSub,
     isSignedIn: () => Boolean(token),
     // The popup hides the page; the auto-update must not reload underneath it.
     isSigningIn: () => Boolean(inFlight),

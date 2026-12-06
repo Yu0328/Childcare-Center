@@ -307,6 +307,17 @@ describe('runSync', () => {
     await vi.waitFor(() => expect(spy).toHaveBeenCalledTimes(1), { timeout: 500 });
   });
 
+  it('cancelScheduled：取消排隊中的同步，不會跑', async () => {
+    const drive = fakeDrive();
+    const engine = createSyncEngine({ drive, resolveConflicts: async () => [], debounceMs: 10 });
+    const spy = vi.spyOn(drive, 'listCloud');
+    engine.scheduleSync();
+    engine.cancelScheduled();
+    expect(engine.isBusy()).toBe(false);
+    await new Promise(resolve => setTimeout(resolve, 40));
+    expect(spy).not.toHaveBeenCalled();
+  });
+
   it('isBusy：排隊等同步或同步進行中為真，結束後為假', async () => {
     const engine = createSyncEngine({ drive: fakeDrive(), resolveConflicts: async () => [], debounceMs: 10 });
     expect(engine.isBusy()).toBe(false);
