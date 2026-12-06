@@ -1,0 +1,106 @@
+import { setActiveDbName, deleteDatabase, newUid } from './dbCore.js';
+import { readSyncFolderId, clearSyncFolderId } from './syncStateDb.js';
+import { readSyncMode } from '../sync/googleAuth.js';
+import { CENTER } from '../centers.js';
+
+// Which database each identity on this device uses: { identity, guestDb, pendingDb, users: { [sub]: { dbName, name, declinedGuest } } }.
+// identity is 'guest', 'pending' (old data not yet matched to an account) or a Google sub.
+// Data is never copied between databases, only re-pointed here.
+const ACCOUNTS_KEY = `${CENTER.storagePrefix}-accounts`;
+
+function read() { return JSON.parse(localStorage.getItem(ACCOUNTS_KEY)); }
+function write(table) { localStorage.setItem(ACCOUNTS_KEY, JSON.stringify(table)); }
+// A guest database can be adopted by an account, so the next guest needs a fresh name.
+function newGuestDb() { return `${CENTER.dbName}-guest-${newUid()}`; }
+
+export function initAccounts() {
+  if (!read()) {
+    // Data synced in Google mode belongs to whichever account owns that folder — keep it out of
+    // the guest's reach until that account signs in. Anything else was already visible as guest.
+    write(readSyncMode() === 'google' && readSyncFolderId(CENTER.dbName)
+      ? { identity: 'pending', pendingDb: CENTER.dbName, guestDb: newGuestDb(), users: {} }
+      : { identity: 'guest', guestDb: CENTER.dbName, pendingDb: null, users: {} });
+  }
+  setActiveDbName(dbForIdentity());
+}
+
+export function currentIdentity() { return read().identity; }
+
+export function dbForIdentity(identity = currentIdentity()) {
+  const table = read();
+  if (identity === 'guest') return table.guestDb;
+  if (identity === 'pending') return table.pendingDb;
+  return table.users[identity]?.dbName;
+}
+
+export function useGuest() {
+  const table = read();
+  write({ ...table, identity: 'guest' });
+  return table.guestDb;
+}
+
+export async function claimAccount({ sub, name, ownsFolder }) {
+  const table = read();
+  let isNew = false;
+  if (table.users[sub]) {
+    table.users[sub].name = name;
+  } else {
+    let owns = false;
+    if (table.pendingDb) {
+      try { owns = await ownsFolder(readSyncFolderId(table.pendingDb)); } catch { owns = false; }
+    }
+    let dbName;
+    if (owns) {
+      dbName = table.pendingDb;
+      table.pendingDb = null;
+    } else {
+      dbName = `${CENTER.dbName}-u-${sub}`;
+      isNew = true;
+    }
+    table.users[sub] = { dbName, name, declinedGuest: null };
+  }
+  table.identity = sub;
+  write(table);
+  return { dbName: table.users[sub].dbName, isNew };
+}
+
+export function guestDecision(sub, fingerprint) {
+  return read().users[sub]?.declinedGuest === fingerprint ? 'skip' : 'ask';
+}
+
+export function declineGuest(sub, fingerprint) {
+  const table = read();
+  table.users[sub].declinedGuest = fingerprint;
+  write(table);
+}
+
+// The caller counts the account's unsynced changes: deleting that database would lose them.
+export async function adoptGuest(sub, { accountUnsynced }) {
+  if (accountUnsynced > 0) return 'blocked';
+  const table = read();
+  const old = table.users[sub]?.dbName;
+  if (old && old !== table.guestDb) {
+    await deleteDatabase(old);
+    clearSyncFolderId(old);
+  }
+  table.users[sub] = { ...table.users[sub], dbName: table.guestDb };
+  table.guestDb = newGuestDb();
+  write(table);
+  return 'adopted';
+}
+
+export async function clearAccount(sub) {
+  const table = read();
+  const { dbName } = table.users[sub];
+  await deleteDatabase(dbName);
+  clearSyncFolderId(dbName);
+  delete table.users[sub];
+  table.identity = 'guest';
+  write(table);
+}
+
+export function otherAccounts(sub) {
+  return Object.entries(read().users)
+    .filter(([other]) => other !== sub)
+    .map(([other, { name, dbName }]) => ({ sub: other, name, dbName }));
+}
