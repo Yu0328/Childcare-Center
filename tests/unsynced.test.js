@@ -53,6 +53,14 @@ describe('countUnsynced', () => {
     await writeSyncState({ uid: 'p1', store: 'photo', hash: null, fileId: 'fp', syncedAt: 'x' });
     expect(await countUnsynced(DB)).toBe(0);
   });
+  it('從雲端來、還沒下載內容的照片不算沒同步', async () => {
+    await runRequest('highlightEntries', 'readwrite', s => s.add({
+      uid: 'h2', updatedAt: '2026-01-01T00:00:00.000Z', createdAt: '2026-01-01T00:00:00.000Z',
+      photos: [{ photoUid: 'p2', type: 'image/jpeg' }],
+    }));
+    await markAllSynced();
+    expect(await countUnsynced(DB)).toBe(0);
+  });
   it('不影響目前分頁的 activeDbName', async () => {
     await countUnsynced('other-db');
     expect(activeDbName()).toBe(DB);

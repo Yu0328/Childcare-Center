@@ -167,7 +167,10 @@ export function createGoogleAuth({
   // null) so isSigningIn() blocks the auto-update reload and a concurrent signIn() shares it
   // instead of receiving an unverified token. A token for another account is thrown away.
   function renewIfExpiringSoon(expectedSub) {
-    if (!token || !tokenClient || inFlight || expiresAtMs - Date.now() >= RENEW_BEFORE_MS) return false;
+    // An expired token is left to a normal sign-in: renewing it would hijack the click of someone
+    // picking another account (signIn would share this renewal and come back cancelled).
+    const left = expiresAtMs - Date.now();
+    if (!token || !tokenClient || inFlight || left <= 0 || left >= RENEW_BEFORE_MS) return false;
     const startedEpoch = epoch;
     inFlight = new Promise(done => {
       renewing = {

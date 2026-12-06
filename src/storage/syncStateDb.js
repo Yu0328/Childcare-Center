@@ -49,11 +49,6 @@ export async function purgeExpiredTombstones(nowMs) {
 // (not the syncState store) so readSyncState's "empty means first sync" check stays exact.
 export const SYNC_FOLDER_KEY = `${CENTER.storagePrefix}-sync-folder-id`;
 
-// A different folder than last time — another Google account signed in on this device, or the
-// folder was deleted from Drive and recreated — makes every stored base meaningless. Keeping them
-// would read "local has it, cloud doesn't, base exists" as a cloud-side delete and wipe every
-// local record, so the state is dropped and this sync runs as a first sync instead (everything
-// local gets uploaded to the new folder).
 // One key per database, so each account's data remembers its own folder. The centre's original
 // database keeps the original key (育英 users' stored folder id must survive).
 export function syncFolderKey(dbName = activeDbName()) {
@@ -62,6 +57,11 @@ export function syncFolderKey(dbName = activeDbName()) {
 export function readSyncFolderId(dbName) { return localStorage.getItem(syncFolderKey(dbName)); }
 export function clearSyncFolderId(dbName) { localStorage.removeItem(syncFolderKey(dbName)); }
 
+// A different folder than last time — another Google account signed in on this device, or the
+// folder was deleted from Drive and recreated — makes every stored base meaningless. Keeping them
+// would read "local has it, cloud doesn't, base exists" as a cloud-side delete and wipe every
+// local record, so the state is dropped and this sync runs as a first sync instead (everything
+// local gets uploaded to the new folder).
 export async function bindSyncStateToFolder(folderId) {
   const key = syncFolderKey();
   const previous = localStorage.getItem(key);

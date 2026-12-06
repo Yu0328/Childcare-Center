@@ -86,13 +86,15 @@ describe('accounts', () => {
       .toEqual({ dbName: CENTER.dbName, isNew: false });
   });
 
-  it('claimAccount：ownsFolder 丟錯當作不符', async () => {
+  it('claimAccount：ownsFolder 丟錯（網路、權限）就讓登入失敗，什麼都不記', async () => {
     syncedGoogle('folder-1');
     initAccounts();
+    const before = localStorage.getItem(`${CENTER.storagePrefix}-accounts`);
     const offline = async () => { throw new Error('offline'); };
-    expect(await claimAccount({ sub: 's1', name: '甲', ownsFolder: offline }))
-      .toEqual({ dbName: `${CENTER.dbName}-u-s1`, isNew: true });
+    await expect(claimAccount({ sub: 's1', name: '甲', ownsFolder: offline })).rejects.toThrow('offline');
+    expect(localStorage.getItem(`${CENTER.storagePrefix}-accounts`)).toBe(before);
     expect(dbForIdentity('pending')).toBe(CENTER.dbName);
+    expect(dbForIdentity('s1')).toBeUndefined();
   });
 
   it('同一個 sub 再登入一律用原本的資料庫', async () => {

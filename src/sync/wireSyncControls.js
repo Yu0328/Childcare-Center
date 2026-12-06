@@ -1,7 +1,7 @@
 // src/sync/wireSyncControls.js
 import { setWriteListener, activeDbName, setActiveDbName } from '../storage/dbCore.js';
 import {
-  initAccounts, currentIdentity, dbForIdentity, useGuest, claimAccount,
+  initAccounts, currentIdentity, dbForIdentity, useGuest, claimAccount, accountForDb,
   guestDecision, declineGuest, adoptGuest, clearAccount, otherAccounts,
 } from '../storage/accounts.js';
 import { countUnsynced, guestSummary } from './unsynced.js';
@@ -232,7 +232,7 @@ export function wireSyncControls({
   }
 
   async function changeAccount(sub, name) {
-    let { dbName, isNew } = await claimAccount({ sub, name, ownsFolder: ownsFolderAs(sub) });
+    let { dbName } = await claimAccount({ sub, name, ownsFolder: ownsFolderAs(sub) });
 
     const guestDb = dbForIdentity('guest');
     if (guestDb !== dbName) {
@@ -243,7 +243,7 @@ export function wireSyncControls({
           buttons: [{ label: '加入我的帳號', value: 'adopt', primary: true }, { label: '不加入', value: 'decline' }],
         });
         if (answer === 'adopt') {
-          const result = await adoptGuest(sub, { accountUnsynced: isNew ? 0 : await countUnsynced(dbName) });
+          const result = await adoptGuest(sub, { accountUnsynced: await countUnsynced(dbName) });
           if (result === 'blocked') {
             await ask({ message: '你在這台裝置上的資料還沒同步完成，暫時無法加入，下次登入會再詢問。', buttons: OK });
           } else {
@@ -285,8 +285,7 @@ export function wireSyncControls({
       await ask({ message: '請先儲存或放棄目前的修改，回到首頁後再登出。', buttons: OK });
       return;
     }
-    const identity = currentIdentity();
-    const name = readDisplayName();
+    const { identity, name } = accountForDb(activeDbName());
     const unsynced = await countUnsynced(activeDbName());
     let clear = false;
     if (unsynced > 0) {
@@ -302,7 +301,7 @@ export function wireSyncControls({
       if (answer !== 'signOut') return;
     } else {
       // Only a real account can be cleared, and only with nothing left to sync — clearing deletes the database.
-      const canClear = identity !== 'guest' && identity !== 'pending';
+      const canClear = identity !== null && identity !== 'guest' && identity !== 'pending';
       const answer = await ask({
         message: '要登出嗎？',
         buttons: [
@@ -326,6 +325,12 @@ export function wireSyncControls({
     stopSyncing();
     await waitForRunningSync();
     if (clear) {
+      // Another tab may have re-pointed this account while the prompts were open: never delete a database this tab isn't showing.
+      if (dbForIdentity(identity) !== activeDbName()) {
+        await ask({ message: '這台裝置上的帳號資料剛被其他分頁改過，沒有清除。請重新整理後再試。', buttons: OK });
+        beginSyncing(syncSub); // still signed in: keep syncing as before
+        return;
+      }
       await clearAccount(identity);
       await ask({
         message: `已清除這台裝置上${name}的資料。雲端上的資料都還在，下次在這台裝置登入會重新下載。`,

@@ -17,7 +17,10 @@ export function countUnsynced(dbName) {
     let count = plan.creates.length + plan.uploads.length + plan.merges.length + plan.trashes.length;
     for (const entry of records.values()) {
       if (entry.store !== PHOTO_STORE) continue;
-      for (const photo of entry.record.photos || []) if (photo && photo.photoUid && !state.has(photo.photoUid)) count += 1;
+      for (const photo of entry.record.photos || []) {
+        // Same test as photoSync's upload: a photo whose bytes never came down from the cloud has nothing to push.
+        if (photo && photo.photoUid && (photo.bytes || photo.blob) && !state.has(photo.photoUid)) count += 1;
+      }
     }
     return count;
   });

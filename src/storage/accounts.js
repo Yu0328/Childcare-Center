@@ -33,6 +33,16 @@ export function dbForIdentity(identity = currentIdentity()) {
   return table.users[identity]?.dbName;
 }
 
+// Which identity owns a database, and its name. Another tab may have signed in someone else since
+// this tab opened, so a tab asks by the database it has open, not by the device-wide identity.
+export function accountForDb(dbName) {
+  const table = read();
+  if (dbName === table.guestDb) return { identity: 'guest', name: '' };
+  if (dbName === table.pendingDb) return { identity: 'pending', name: '' };
+  const found = Object.entries(table.users).find(([, user]) => user.dbName === dbName);
+  return found ? { identity: found[0], name: found[1].name } : { identity: null, name: '' };
+}
+
 export function useGuest() {
   const table = read();
   write({ ...table, identity: 'guest' });
@@ -45,10 +55,9 @@ export async function claimAccount({ sub, name, ownsFolder }) {
   if (table.users[sub]) {
     table.users[sub].name = name;
   } else {
-    let owns = false;
-    if (table.pendingDb) {
-      try { owns = await ownsFolder(readSyncFolderId(table.pendingDb)); } catch { owns = false; }
-    }
+    // ownsFolder answers false for a folder this account can't see; any other error (offline,
+    // 5xx) fails the sign-in before anything is written, or the owner would be stuck with an empty database.
+    const owns = table.pendingDb ? await ownsFolder(readSyncFolderId(table.pendingDb)) : false;
     let dbName;
     if (owns) {
       dbName = table.pendingDb;
@@ -79,13 +88,14 @@ export async function adoptGuest(sub, { accountUnsynced }) {
   if (accountUnsynced > 0) return 'blocked';
   const table = read();
   const old = table.users[sub]?.dbName;
-  if (old && old !== table.guestDb) {
+  table.users[sub] = { ...table.users[sub], dbName: table.guestDb };
+  table.guestDb = newGuestDb();
+  // Re-point first: a crash before the delete leaves an orphan database, never a pointer to a deleted one.
+  write(table);
+  if (old && old !== table.users[sub].dbName) {
     await deleteDatabase(old);
     clearSyncFolderId(old);
   }
-  table.users[sub] = { ...table.users[sub], dbName: table.guestDb };
-  table.guestDb = newGuestDb();
-  write(table);
   return 'adopted';
 }
 

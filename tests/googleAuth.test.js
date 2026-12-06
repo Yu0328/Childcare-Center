@@ -257,6 +257,17 @@ describe('登入回傳 sub 與自動續期', () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it('token 已經過期就不續期（交給一般登入），也不發請求', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const { gis, auth } = await signedIn();
+      vi.setSystemTime(Date.now() + 3600000 + 60000);
+      expect(auth.renewIfExpiringSoon('sub-1')).toBe(false);
+      expect(gis.calls).toHaveLength(1);
+      expect(auth.isSigningIn()).toBe(false);
+    } finally { vi.useRealTimers(); }
+  });
+
   it('回來的是別的帳號就不換 token', async () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     try {

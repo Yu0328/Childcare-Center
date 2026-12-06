@@ -1,9 +1,9 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { wireSyncControls } from '../src/sync/wireSyncControls.js';
-import { writeSyncMode } from '../src/sync/googleAuth.js';
+import { writeSyncMode, createGoogleAuth } from '../src/sync/googleAuth.js';
 import { addChild, listChildren } from '../src/storage/db.js';
 import { activeDbName, setActiveDbName, withDatabase, deleteDatabase } from '../src/storage/dbCore.js';
-import { dbForIdentity, otherAccounts } from '../src/storage/accounts.js';
+import { dbForIdentity, otherAccounts, claimAccount } from '../src/storage/accounts.js';
 import { syncFolderKey } from '../src/storage/syncStateDb.js';
 import { CENTER } from '../src/centers.js';
 
@@ -712,6 +712,77 @@ describe('wireSyncControls', () => {
       await boot({ authExtra: { carriedOverReload: () => true, signedInSub: () => null }, engine: { runSync } });
       expect(container.querySelector('[data-action="sign-in-google"]')).toBeTruthy();
       expect(runSync).not.toHaveBeenCalled();
+    });
+
+    it('兩個分頁：另一頁登入了 B，這頁（A）按登出並清除只清 A 的資料', async () => {
+      const ask = fakeAsk(['clear', 'clear']);
+      const page = await signInFromChoice('s1', { ask });
+      // The other tab: B signs in there, which rewrites the device-wide identity and name.
+      await withDatabase(`${CENTER.dbName}-u-s2`, () => addChild({ name: 'B的幼兒', birthDate: '2024-01-01' }));
+      await claimAccount({ sub: 's2', name: '阿明', ownsFolder: async () => false });
+      localStorage.setItem('c-form-sync-name', '阿明');
+
+      syncSlot.querySelector('[data-action="sync-sign-out"]').click();
+      await vi.waitFor(() => expect(page.reload).toHaveBeenCalled());
+      expect(ask.messages()[1]).toBe('確定要清除小美在這台裝置上的資料嗎？雲端上的資料不受影響，下次在這台裝置登入會重新下載。');
+      expect(otherAccounts('nobody').map(a => a.sub)).toEqual(['s2']);
+      expect(await namesIn(`${CENTER.dbName}-u-s2`)).toEqual(['B的幼兒']);
+      expect((await indexedDB.databases()).map(d => d.name)).not.toContain(`${CENTER.dbName}-u-s1`);
+    });
+
+    it('確認清除的提示開著時另一頁改了這個帳號的資料庫：不刪', async () => {
+      const key = `${CENTER.storagePrefix}-accounts`;
+      const ask = vi.fn(async ({ message }) => {
+        if (message.startsWith('確定要清除')) {
+          const table = JSON.parse(localStorage.getItem(key));
+          table.users.s1.dbName = 'somewhere-else';
+          localStorage.setItem(key, JSON.stringify(table));
+          return 'clear';
+        }
+        return message === '要登出嗎？' ? 'clear' : 'ok';
+      });
+      const signOut = vi.fn();
+      await signInFromChoice('s1', { ask, auth: { signOut } });
+      syncSlot.querySelector('[data-action="sync-sign-out"]').click();
+      await vi.waitFor(() => expect(ask).toHaveBeenCalledTimes(3));
+      expect(ask.mock.calls[2][0].message).toBe('這台裝置上的帳號資料剛被其他分頁改過，沒有清除。請重新整理後再試。');
+      expect(signOut).not.toHaveBeenCalled();
+      expect((await indexedDB.databases()).map(d => d.name)).toContain(`${CENTER.dbName}-u-s1`);
+    });
+
+    it('登入過期後按「重新登入」選別的帳號：真的換人，不被續期吃掉', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      try {
+        const calls = [];
+        let respond;
+        const loadGis = async () => ({ accounts: { oauth2: { initTokenClient: config => {
+          respond = config.callback;
+          return { requestAccessToken: options => calls.push(options || {}) };
+        } } } });
+        const users = { 'tok-1': { given_name: '小美', sub: 's1' }, 'tok-2': { given_name: '阿明', sub: 's2' } };
+        let status = idleStatus;
+        let expire;
+        const page = await boot({
+          authExtra: createGoogleAuth({ clientId: 'c', loadGis, fetchUserInfo: async tok => users[tok] }),
+          engine: ({ onStatus }) => {
+            expire = () => { status = { ...idleStatus, phase: 'auth', error: 'AUTH_EXPIRED' }; onStatus(status); };
+            return fakeEngine({ getStatus: () => status });
+          },
+        });
+        container.querySelector('[data-action="sign-in-google"]').click();
+        await vi.waitFor(() => expect(calls).toHaveLength(1));
+        respond({ access_token: 'tok-1', expires_in: 3600 });
+        await vi.waitFor(() => expect(syncSlot.querySelector('[data-action="sync-sign-out"]')).toBeTruthy());
+
+        vi.setSystemTime(Date.now() + 2 * 3600000);
+        expire();
+        syncSlot.querySelector('[data-action="sync-now"]').click();
+        await vi.waitFor(() => expect(calls).toHaveLength(2));
+        expect(calls[1]).toEqual({});
+        respond({ access_token: 'tok-2', expires_in: 3600 });
+        await vi.waitFor(() => expect(page.reload).toHaveBeenCalled());
+        expect(dbForIdentity()).toBe(`${CENTER.dbName}-u-s2`);
+      } finally { vi.useRealTimers(); }
     });
 
     it('訪客或等待主人的身分登出時沒有「清除」選項', async () => {
