@@ -85,14 +85,14 @@ describe('createGoogleAuth', () => {
     const auth = createGoogleAuth({
       clientId: 'test-client',
       loadGis: gis.loadGis,
-      fetchUserInfo: async () => ({ name: '小美' }),
+      fetchUserInfo: async () => ({ name: '小美', sub: 's1' }),
     });
 
     const pending = auth.signIn();
     await vi.waitFor(() => expect(gis.calls).toHaveLength(1));
     gis.respond({ access_token: 'tok-1', expires_in: 3600 });
 
-    expect(await pending).toEqual({ name: '小美', sub: '' });
+    expect(await pending).toEqual({ name: '小美', sub: 's1' });
     expect(auth.isSignedIn()).toBe(true);
     expect(await auth.getAccessToken()).toBe('tok-1');
     expect(readSyncMode()).toBe('google');
@@ -104,14 +104,14 @@ describe('createGoogleAuth', () => {
     const auth = createGoogleAuth({
       clientId: 'test-client',
       loadGis: gis.loadGis,
-      fetchUserInfo: async () => ({ name: '歐陽小美', given_name: '小美' }),
+      fetchUserInfo: async () => ({ name: '歐陽小美', given_name: '小美', sub: 's1' }),
     });
 
     const pending = auth.signIn();
     await vi.waitFor(() => expect(gis.calls).toHaveLength(1));
     gis.respond({ access_token: 'tok-1', expires_in: 3600 });
 
-    expect(await pending).toEqual({ name: '小美', sub: '' });
+    expect(await pending).toEqual({ name: '小美', sub: 's1' });
     expect(readDisplayName()).toBe('小美');
   });
 
@@ -128,7 +128,7 @@ describe('createGoogleAuth', () => {
 
   it('token 過期時直接要求重新登入，不在背景自己開 Google 視窗', async () => {
     const gis = fakeGis();
-    const auth = createGoogleAuth({ clientId: 'test-client', loadGis: gis.loadGis, fetchUserInfo: async () => ({ name: '小美' }) });
+    const auth = createGoogleAuth({ clientId: 'test-client', loadGis: gis.loadGis, fetchUserInfo: async () => ({ name: '小美', sub: 's1' }) });
     const first = auth.signIn();
     await vi.waitFor(() => expect(gis.calls).toHaveLength(1));
     gis.respond({ access_token: 'tok-1', expires_in: -1 }); // already-expired token
@@ -141,7 +141,7 @@ describe('createGoogleAuth', () => {
   it('登出只清掉 token 與登入模式', async () => {
     const gis = fakeGis();
     const auth = createGoogleAuth({
-      clientId: 'test-client', loadGis: gis.loadGis, fetchUserInfo: async () => ({ name: '小美' }),
+      clientId: 'test-client', loadGis: gis.loadGis, fetchUserInfo: async () => ({ name: '小美', sub: 's1' }),
     });
     const pending = auth.signIn();
     await vi.waitFor(() => expect(gis.calls).toHaveLength(1));
@@ -159,7 +159,7 @@ describe('isSigningIn', () => {
 
   it('等 Google 彈出視窗回應時為真，回應後為假', async () => {
     const gis = fakeGis();
-    const auth = createGoogleAuth({ clientId: 'c', loadGis: gis.loadGis, fetchUserInfo: async () => ({ given_name: '美' }) });
+    const auth = createGoogleAuth({ clientId: 'c', loadGis: gis.loadGis, fetchUserInfo: async () => ({ given_name: '美', sub: 's1' }) });
     expect(auth.isSigningIn()).toBe(false);
     const signing = auth.signIn();
     await vi.waitFor(() => expect(gis.calls).toHaveLength(1));
@@ -175,7 +175,7 @@ describe('自動更新的登入接續', () => {
 
   async function signedIn(expiresIn = 3600) {
     const gis = fakeGis();
-    const auth = createGoogleAuth({ clientId: 'c', loadGis: gis.loadGis, fetchUserInfo: async () => ({ given_name: '美' }) });
+    const auth = createGoogleAuth({ clientId: 'c', loadGis: gis.loadGis, fetchUserInfo: async () => ({ given_name: '美', sub: 's1' }) });
     const signing = auth.signIn();
     await vi.waitFor(() => expect(gis.calls).toHaveLength(1));
     gis.respond({ access_token: 'tok-1', expires_in: expiresIn });
@@ -280,5 +280,29 @@ describe('登入回傳 sub 與自動續期', () => {
       await vi.waitFor(() => expect(auth.isSigningIn()).toBe(false));
       expect(await auth.getAccessToken()).toBe('tok-1');
     } finally { vi.useRealTimers(); }
+  });
+
+  it('登出後才回來的續期 token 不能復活登入', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const { gis, auth } = await signedIn();
+      vi.setSystemTime(Date.now() + 3600000 - 60000 - 9 * 60000);
+      auth.renewIfExpiringSoon('sub-1');
+      auth.signOut();
+      gis.respond({ access_token: 'tok-2', expires_in: 3600 });
+      await vi.waitFor(() => expect(auth.isSigningIn()).toBe(false));
+      expect(auth.isSignedIn()).toBe(false);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it('userinfo 沒有 sub 時 signIn 丟 SIGN_IN_NO_SUB，不記模式也不留 token', async () => {
+    const gis = fakeGis();
+    const auth = createGoogleAuth({ clientId: 'c', loadGis: gis.loadGis, fetchUserInfo: async () => ({ name: '小美' }) });
+    const p = auth.signIn();
+    await vi.waitFor(() => expect(gis.calls).toHaveLength(1));
+    gis.respond({ access_token: 'tok-1', expires_in: 3600 });
+    await expect(p).rejects.toThrow('SIGN_IN_NO_SUB');
+    expect(readSyncMode()).toBe(null);
+    expect(auth.isSignedIn()).toBe(false);
   });
 });

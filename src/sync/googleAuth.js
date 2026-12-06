@@ -63,6 +63,8 @@ export function createGoogleAuth({
   let inFlight = null;
   // Set only while a renew popup is open; its response is verified before it may replace `token`.
   let renewing = null;
+  // Bumped by signOut so a renew that was already in flight can't put a token back afterwards.
+  let epoch = 0;
 
   // Picked up and deleted in the same breath, so the token sits in storage only across the reload.
   let carriedOver = false;
@@ -144,10 +146,16 @@ export function createGoogleAuth({
     // given_name (first name only, no surname) for the header greeting — more reliable than
     // slicing the full name ourselves (a 複姓/compound surname like 歐陽 would slice wrong).
     // Falls back to the full name on the rare account that doesn't populate it.
+    // The sub names this account's local database; an empty one would make everyone share a DB.
+    if (!profile || !profile.sub) {
+      token = null;
+      expiresAtMs = 0;
+      throw new Error('SIGN_IN_NO_SUB');
+    }
     const name = (profile && (profile.given_name || profile.name)) || '';
     writeSyncMode('google');
     localStorage.setItem(SYNC_NAME_KEY, name);
-    return { name, sub: (profile && profile.sub) || '' };
+    return { name, sub: profile.sub };
   }
 
   // Must be called from a click handler: the popup is only allowed inside the user's gesture, so
@@ -156,13 +164,14 @@ export function createGoogleAuth({
   // instead of receiving an unverified token. A token for another account is thrown away.
   function renewIfExpiringSoon(expectedSub) {
     if (!token || !tokenClient || inFlight || expiresAtMs - Date.now() >= RENEW_BEFORE_MS) return false;
+    const startedEpoch = epoch;
     inFlight = new Promise(done => {
       renewing = {
         onResponse: async response => {
           try {
             if (response && response.access_token) {
               const profile = await fetchUserInfo(response.access_token);
-              if (profile && profile.sub === expectedSub) {
+              if (profile && profile.sub === expectedSub && epoch === startedEpoch) {
                 token = response.access_token;
                 expiresAtMs = Date.now() + (Number(response.expires_in) || 3600) * 1000 - 60000;
               }
@@ -190,6 +199,7 @@ export function createGoogleAuth({
   function signOut() {
     // Signing out pauses syncing; it must not touch IndexedDB. This is the teacher's own device,
     // and wiping the local copy on logout would turn a "先暫停" into data loss.
+    epoch += 1;
     token = null;
     expiresAtMs = 0;
     clearSyncMode();
