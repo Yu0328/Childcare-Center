@@ -846,7 +846,7 @@ export const HELP_CHAPTERS = [START, CHILDREN_CH, IMPORT, MONTHLY, PARENT_REPORT
 // video is re-uploaded or re-cut, update the id and these times together.
 // Chapters whose part of the video shows an older screen than the app's — add an id when a
 // change outdates that part, drop it once re-recorded (npm run video:desktop / video:phone).
-export const HELP_VIDEO_OUTDATED = new Set(['backup']);
+export const HELP_VIDEO_OUTDATED = new Set();
 export const OUTDATED_NOTE = '此段為舊版畫面，請參考下方文字說明';
 
 export const HELP_VIDEOS = {
