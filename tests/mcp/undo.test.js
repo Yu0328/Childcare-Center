@@ -5,6 +5,7 @@ import { startRecording, createUndoLog, memoryBackend } from '../../mcp/undo.mjs
 import { findByUid, fromPortable } from '../../mcp/records.mjs';
 import { addChild, getChild, listChildren, deleteChild, addForm, deleteForm, getForm, updateForm, listFormsForChild, clearAllData } from '../../src/storage/db.js';
 import { addRecord, putRecord, setWriteRecorder } from '../../src/storage/dbCore.js';
+import { addParentReport, addCoursePlanEntry, addDevelopmentRecordEntry } from '../../src/storage/parentReportDb.js';
 
 const updateChild = async (id, changes) => putRecord('children', { ...(await getChild(id)), ...changes });
 
@@ -127,4 +128,29 @@ describe('undo log', () => {
     await log.prune(now);
     expect((await log.list({ limit: 10 })).map(e => e.id)).toEqual(['new']);
   });
+
+  it('新增的紀錄底下已有老師加的資料就不復原', async () => {
+    const child = await addChild({ name: '小明', birthDate: '2024-01-01' });
+    let report;
+    const entry = await recorded(log, 'add_parent_report', async () => { report = await addParentReport({ childId: child.id, tier: 'Ⅳ', period: '115年11月' }); });
+    const course = await addCoursePlanEntry({ reportId: report.id, indicatorCode: 'Ⅳ-1-1', activityName: 'a', indicatorText: 't' });
+    const dev = await addDevelopmentRecordEntry({ reportId: report.id, domain: 1, courseEntryIds: [course.id], narrative: 'n' });
+    const result = await log.undo(entry.id);
+    expect(result).toEqual({
+      ok: false, reason: '有其他紀錄掛在這筆底下，無法復原',
+      referrers: expect.arrayContaining([{ store: 'coursePlanEntries', uid: course.uid }, { store: 'developmentRecordEntries', uid: dev.uid }]),
+    });
+    expect(result.referrers).toHaveLength(2);
+    expect(await findByUid('parentReports', report.uid)).toBeTruthy();
+  });
+
+  it('子紀錄是同一次寫入加的就照常復原', async () => {
+    const child = await addChild({ name: '小明', birthDate: '2024-01-01' });
+    const entry = await recorded(log, 'compound', async () => {
+      const report = await addParentReport({ childId: child.id, tier: 'Ⅳ', period: '115年11月' });
+      await addCoursePlanEntry({ reportId: report.id, indicatorCode: 'Ⅳ-1-1', activityName: 'a', indicatorText: 't' });
+    });
+    expect(await log.undo(entry.id)).toEqual({ ok: true, restored: 2 });
+  });
+
 });

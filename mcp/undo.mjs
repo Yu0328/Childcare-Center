@@ -1,6 +1,7 @@
 // Every AI write is recorded as { store, uid, before, after } in portable (uid) form and saved as
 // one file; undo restores it only if nothing touched those records since.
-import { setWriteRecorder, addRecord, putRecord, deleteRecord, newUid } from '../src/storage/dbCore.js';
+import { setWriteRecorder, addRecord, putRecord, deleteRecord, newUid, runRequest } from '../src/storage/dbCore.js';
+import { SYNC_STORES } from '../src/sync/syncStores.js';
 import { findByUid, toPortable, fromPortable, sameContent, refValues } from './records.mjs';
 
 const KEEP_MS = 30 * 24 * 3600 * 1000;
@@ -89,12 +90,26 @@ export function createUndoLog({ backend }) {
         lastAfter.set(c.uid, { store: c.store, after: c.after });
       }
       const versions = [];
+      const toDelete = new Set(); // `${store}:${local id}` of records this undo removes
       for (const [uid, { store, after }] of lastAfter) {
         const current = await findByUid(store, uid);
+        if (current && !firstBefore.get(uid)) toDelete.add(`${store}:${current.id}`);
         const now = current && await toPortable(store, current);
         if (!sameContent(now, after)) versions.push({ store, uid, before: firstBefore.get(uid), ai: after, now });
       }
       if (versions.length) return { ok: false, reason: '後來被改過', versions };
+
+      // A teacher may have hung records under one this undo deletes; they'd be left pointing at nothing.
+      const referrers = [];
+      if (toDelete.size) {
+        for (const { store } of SYNC_STORES) {
+          for (const row of await runRequest(store, 'readonly', s => s.getAll())) {
+            if (lastAfter.has(row.uid)) continue;
+            if (refValues(store, row).some(([refStore, id]) => toDelete.has(`${refStore}:${id}`))) referrers.push({ store, uid: row.uid });
+          }
+        }
+      }
+      if (referrers.length) return { ok: false, reason: '有其他紀錄掛在這筆底下，無法復原', referrers };
 
       // Every old version must still point at records that exist (or that this undo re-adds),
       // or the restore below would stop halfway.

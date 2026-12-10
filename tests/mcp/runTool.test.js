@@ -91,4 +91,13 @@ describe('runTool 寫入', () => {
     expect(r.error).toBe('壞掉了');
     expect((await ctx.undoLog.list())[0].id).toBe(r.undoId);
   });
+  it('沒寫任何東西的寫入不存復原紀錄也不再同步', async () => {
+    const { ctx, syncNow } = setup([]);
+    const noop = { name: 'add_child', kind: 'write', input: {}, run: async () => ({ alreadyExisted: true }) };
+    const r = await runTool(noop, {}, ctx);
+    expect(r).toEqual({ alreadyExisted: true });
+    expect(syncNow).toHaveBeenCalledTimes(1);
+    expect(await ctx.undoLog.list()).toEqual([]);
+  });
+
 });

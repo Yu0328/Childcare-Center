@@ -134,4 +134,16 @@ describe('適性紀錄寫入工具', () => {
     expect(drive.trashFile).not.toHaveBeenCalled();
     expect(drive.uploadPhoto).not.toHaveBeenCalled();
   });
+
+  it('發展紀錄不能連結別份適性紀錄的課程項目', async () => {
+    const { c, r } = await setup();
+    const other = await call('add_parent_report', { childUid: c.uid, tier: 'Ⅳ', period: { year: 115, month: 12 } });
+    const e = await call('add_course_plan_entry', { reportUid: other.uid, indicatorCode: 'Ⅳ-1-1' });
+    await expect(call('add_development_record', { reportUid: r.uid, domain: 1, courseEntryUids: [e.uid], narrative: 'x' })).rejects.toThrow();
+    expect((await call('get_parent_report', { uid: r.uid })).developmentRecords).toEqual([]);
+    const mine = await call('add_course_plan_entry', { reportUid: r.uid, indicatorCode: 'Ⅳ-1-1' });
+    const d = await call('add_development_record', { reportUid: r.uid, domain: 1, courseEntryUids: [mine.uid], narrative: 'x' });
+    await expect(call('update_development_record', { uid: d.uid, courseEntryUids: [e.uid] })).rejects.toThrow();
+  });
+
 });

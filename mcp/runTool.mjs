@@ -30,9 +30,10 @@ async function runWrite(tool, args, { session, undoLog }, kind) {
     result = await (kind === 'undo' ? undoLog.undo(args.undoId).catch(e => ({ ok: false, reason: e.message })) : tool.run(args, { session, undoLog }));
   } catch (e) { runError = e; }
   const changes = await rec.stop();
+  // Nothing written (e.g. add_child alreadyExisted, a refused undo): nothing to undo or sync.
   if (!changes.length) {
     if (runError) throw runError;
-    if (kind === 'undo' && !result.ok) return result;
+    return result;
   }
   // Records already written must stay undoable even if the tool or the sync failed afterwards.
   const entry = newEntry(kind === 'undo' ? 'undo_write' : tool.name, args, changes);

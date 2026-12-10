@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { findByUid } from '../records.mjs';
-import { need, write, toPeriod, periodArg, tierArg, dateArg, uidArg, defined } from './forms.mjs';
+import { need, write, toPeriod, periodArg, tierArg, dateArg, checkDate, uidArg, defined } from './forms.mjs';
 import {
   addParentReport, updateParentReport,
   addCoursePlanEntry, updateCoursePlanEntry, deleteCoursePlanEntry,
@@ -23,6 +23,7 @@ const occurrenceArg = z.object({
 // runTool doesn't run zod, so the exclusion rule is enforced here too.
 const toOccurrence = ({ date, status = 'developed', absent = false, courseChanged = false, note = '' }) => {
   if (absent && courseChanged) throw new Error('請假和更換課程不能同時勾');
+  checkDate(date);
   return { date, status, absent, courseChanged, note };
 };
 const occurrencesArg = z.array(occurrenceArg).describe('實施日期清單');
@@ -41,7 +42,11 @@ async function replaceOccurrences(entryId, occurrences) {
   for (const old of unused) await deleteCourseOccurrence(old.id);
 }
 
-const entryIds = async uids => Promise.all((uids || []).map(async u => (await need('coursePlanEntries', u, '課程計畫項目')).id));
+const entryIds = async (uids, reportId) => Promise.all((uids || []).map(async u => {
+  const e = await need('coursePlanEntries', u, '課程計畫項目');
+  if (e.reportId !== reportId) throw new Error(`課程計畫項目 ${u} 不屬於這份適性紀錄`);
+  return e.id;
+}));
 const domainArg = z.coerce.number().int().refine(d => DOMAINS.some(x => x.id === d), { message: '沒有這個領域' }).describe('領域代號（數字，見 list_indicators）');
 const checkDomain = d => { if (!DOMAINS.some(x => x.id === Number(d))) throw new Error(`沒有領域 ${d}`); };
 const knownCode = code => {
@@ -101,7 +106,7 @@ export const reportTools = [
     async ({ reportUid, domain, courseEntryUids = [], narrative }) => {
       checkDomain(domain);
       const report = await need('parentReports', reportUid, '適性紀錄');
-      const d = await addDevelopmentRecordEntry({ reportId: report.id, domain, courseEntryIds: await entryIds(courseEntryUids), narrative });
+      const d = await addDevelopmentRecordEntry({ reportId: report.id, domain, courseEntryIds: await entryIds(courseEntryUids, report.id), narrative });
       return { uid: d.uid };
     }),
 
@@ -110,7 +115,7 @@ export const reportTools = [
     async ({ uid, domain, courseEntryUids, narrative }) => {
       if (domain !== undefined) checkDomain(domain);
       const d = await need('developmentRecordEntries', uid, '適性發展紀錄');
-      await updateDevelopmentRecordEntry(d.id, defined({ domain, narrative, courseEntryIds: courseEntryUids && await entryIds(courseEntryUids) }));
+      await updateDevelopmentRecordEntry(d.id, defined({ domain, narrative, courseEntryIds: courseEntryUids && await entryIds(courseEntryUids, d.reportId) }));
       return { uid };
     }),
 

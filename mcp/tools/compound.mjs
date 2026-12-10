@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { need, write, uidArg } from './forms.mjs';
+import { need, write, uidArg, dateArg, checkDate } from './forms.mjs';
 import { needPlan } from './plans.mjs';
 import { planCoursePlanAggregation, applyCoursePlanAggregation } from '../../src/domain/aggregateCoursePlan.js';
 import { findCopySources, copyCoursePlan } from '../../src/domain/copyCoursePlan.js';
@@ -220,10 +220,10 @@ export const compoundTools = [
       return { uid: planUid, targetChildUid, sourceChildUid };
     }),
 
-  write('import_word', '匯入本系統格式的 Word（總表、適性紀錄或月計畫，自動判斷）。只接受 base64 的檔案內容（讀不到使用者自己放在 Drive 的檔案）。同姓名同生日的幼兒會沿用既有的；Word 裡缺姓名或生日時用 name／birthDate 補。月計畫的幼兒必須已在系統裡且姓名唯一。含照片的點滴分享不會匯入。',
-    { base64: z.string().min(1).describe('.docx 檔案的 base64'), filename: z.string().optional(), name: z.string().optional().describe('覆蓋 Word 裡的幼兒姓名'), birthDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().describe('覆蓋 Word 裡的生日 YYYY-MM-DD') },
+  write('import_word', '匯入本系統格式的 Word（總表、適性紀錄或月計畫，自動判斷）。只接受 base64 的檔案內容（讀不到使用者自己放在 Drive 的檔案）。同姓名同生日的幼兒會沿用既有的；Word 裡缺姓名或生日時用 name／birthDate 補。月計畫的幼兒必須已在系統裡且姓名唯一。含照片的點滴分享不會匯入。一次請求的大小上限約 4MB（base64 後），照片很多的 Word 可能太大傳不上來。',
+    { base64: z.string().min(1).describe('.docx 檔案的 base64'), filename: z.string().optional(), name: z.string().optional().describe('覆蓋 Word 裡的幼兒姓名'), birthDate: dateArg.optional().describe('覆蓋 Word 裡的生日 YYYY-MM-DD') },
     async ({ base64, filename = '匯入.docx', name, birthDate }) => {
-      if (birthDate !== undefined && !/^\d{4}-\d{2}-\d{2}$/.test(birthDate)) throw new Error('birthDate 要是 YYYY-MM-DD');
+      checkDate(birthDate);
       const file = new File([Buffer.from(base64, 'base64')], filename, { type: DOCX });
       const { type, parsed } = await parseUnifiedDocxImport(file);
       const warnings = parsed.warnings?.length ? { warnings: parsed.warnings } : {};
