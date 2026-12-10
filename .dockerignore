@@ -1,0 +1,16 @@
+# Real children's data must never enter the image.
+references/
+*_備份.json
+c-form-backup-*.json
+*.docx
+*.pdf
+*.jpg
+*.jpeg
+*.pptx
+node_modules/
+dist/
+site/
+video/
+.claude/
+.superpowers/
+.git/
