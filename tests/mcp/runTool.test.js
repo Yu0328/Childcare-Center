@@ -113,3 +113,29 @@ describe('閒置後第一次下載資料的提示', () => {
     expect(second.startupNotice).toBeUndefined();
   });
 });
+
+describe('閒置後第一次下載太久', () => {
+  it('超過等待時間先回覆請稍後再試，下載完成前再問也一樣，完成後照常回覆', async () => {
+    let finish, downloads = 0;
+    let download = null;
+    const session = {
+      isWarm: () => false,
+      // Like the real session: one download; once warm, ensureFresh is instant.
+      ensureFresh: () => session.isWarm() ? Promise.resolve({ stale: false })
+        : (download ??= (downloads++, new Promise(r => { finish = () => { session.isWarm = () => true; r({ stale: false }); }; }))),
+    };
+    const read = { name: 'list_children', kind: 'read', input: {}, run: async () => ({ children: [] }) };
+    const first = await runTool(read, {}, { session, warmupWaitMs: 10 });
+    expect(first.warmingUp).toBe(true);
+    expect(first.message).toContain('再試');
+    expect((await runTool(read, {}, { session, warmupWaitMs: 10 })).warmingUp).toBe(true);
+    finish();
+    expect((await runTool(read, {}, { session, warmupWaitMs: 10 })).children).toEqual([]);
+    expect(downloads).toBe(1);
+  });
+  it('第一次下載在等待時間內完成就照常回覆', async () => {
+    const session = { isWarm: () => false, ensureFresh: async () => { session.isWarm = () => true; return { stale: false }; } };
+    const read = { name: 'list_children', kind: 'read', input: {}, run: async () => ({ children: [1] }) };
+    expect((await runTool(read, {}, { session, warmupWaitMs: 1000 })).children).toEqual([1]);
+  });
+});

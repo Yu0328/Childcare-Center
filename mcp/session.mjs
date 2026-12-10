@@ -65,7 +65,7 @@ export function createSession({ drive, now = Date.now, onAuthExpired = () => {} 
 
   const takeStartupNotice = () => { const n = startupNotice; startupNotice = null; return n; };
 
-  return { ensureFresh, syncNow, enqueue, photoFileIds, drive, takeStartupNotice };
+  return { ensureFresh, syncNow, enqueue, photoFileIds, drive, takeStartupNotice, isWarm: () => lastOkAt !== null };
 }
 
 export function createRealSession(env) {

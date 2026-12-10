@@ -54,8 +54,21 @@ async function runWrite(tool, args, { session, undoLog }, kind) {
   return out;
 }
 
-export function runTool(tool, args, ctx) {
+// AI clients give up after about 60 s; the first full download after idling takes about that long.
+const WARMUP_WAIT_MS = 40_000;
+const WARMING_UP = { warmingUp: true, message: '主機剛啟動，正在從 Google Drive 下載全部資料（約 1 分鐘）。請告訴使用者稍等，約 1 分鐘後再試一次同樣的工具。' };
+
+export async function runTool(tool, args, ctx) {
   const { session } = ctx;
+  if (session.isWarm && !session.isWarm()) {
+    // Queued like any call, so later calls wait for the download instead of starting another.
+    const warm = serialize(session, () => session.ensureFresh());
+    let timer;
+    const late = new Promise(r => { timer = setTimeout(() => r(WARMING_UP), ctx.warmupWaitMs ?? WARMUP_WAIT_MS); });
+    const first = await Promise.race([warm.then(() => null, () => null), late]);
+    clearTimeout(timer);
+    if (first) return first;
+  }
   return serialize(session, async () => {
     const result = await runOne(tool, args, ctx);
     const notice = session.takeStartupNotice?.();
