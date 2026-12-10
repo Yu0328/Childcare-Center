@@ -9,6 +9,7 @@ import { readSyncFolderId } from '../storage/syncStateDb.js';
 import { countUnsynced, guestSummary } from './unsynced.js';
 import { askChoice, showBusy } from '../ui/accountPrompts.js';
 import { isAtHome } from '../app.js';
+import { hasUnsavedInput } from '../ui/unsavedInput.js';
 import {
   createGoogleAuth, readSyncMode, writeSyncMode, clearSyncMode, isOffline, SYNC_NAME_KEY,
 } from './googleAuth.js';
@@ -200,8 +201,10 @@ export function wireSyncControls({
 
   const OK = [{ label: '我知道了', value: 'ok', primary: true }];
 
-  function offHome() {
-    return entered && !isAtHome(appContainer);
+  // Switching data reloads the page; only typed-but-unsaved text would be lost.
+  // shortcut: a dragged photo order or 排順序 not yet saved isn't detected and is lost; add a check if teachers hit it.
+  function unsavedHere() {
+    return entered && hasUnsavedInput(appContainer);
   }
 
   // Puts things back as they were before a sign-in the app did not (or could not) use.
@@ -236,11 +239,11 @@ export function wireSyncControls({
         startSyncing(sub); // the same account signing in again
         return true;
       }
-      if (offHome()) {
+      if (unsavedHere()) {
         auth.discardToken();
         restore(before);
         const fromGuest = ['guest', 'pending'].includes(currentIdentity());
-        await ask({ message: `請先儲存或放棄目前的修改，回到首頁後再${fromGuest ? '登入' : '換帳號'}。`, buttons: OK });
+        await ask({ message: `這個畫面有還沒儲存的內容，請先儲存或取消，再${fromGuest ? '登入' : '換帳號'}。`, buttons: OK });
         return;
       }
       // changeAccount reads other databases by swapping this tab's database: nothing may be tapped meanwhile.
@@ -337,8 +340,8 @@ export function wireSyncControls({
   }
 
   async function signOutSteps() {
-    if (offHome()) {
-      await ask({ message: '請先儲存或放棄目前的修改，回到首頁後再登出。', buttons: OK });
+    if (unsavedHere()) {
+      await ask({ message: '這個畫面有還沒儲存的內容，請先儲存或取消，再登出。', buttons: OK });
       return;
     }
     const { identity, name } = accountForDb(activeDbName());

@@ -75,6 +75,11 @@ async function clickSignIn(container, syncSlot) {
 describe('wireSyncControls', () => {
   let container;
   let syncSlot;
+  // An editor screen with text typed but not saved yet.
+  function typedButUnsaved() {
+    container.innerHTML = '<div data-screen="editor"><input value="a"></div>';
+    container.querySelector('input').value = 'b';
+  }
 
   const originalShowModal = HTMLDialogElement.prototype.showModal;
   const originalClose = HTMLDialogElement.prototype.close;
@@ -532,12 +537,24 @@ describe('wireSyncControls', () => {
       const ask = fakeAsk();
       await signInFromChoice('s1', {
         ask, auth: { signOut },
-        onDone: () => { container.innerHTML = '<div data-screen="editor"></div>'; },
+        onDone: () => { typedButUnsaved(); },
       });
       syncSlot.querySelector('[data-action="sync-sign-out"]').click();
       await vi.waitFor(() => expect(ask).toHaveBeenCalled());
-      expect(ask.messages()).toEqual(['請先儲存或放棄目前的修改，回到首頁後再登出。']);
+      expect(ask.messages()).toEqual(['這個畫面有還沒儲存的內容，請先儲存或取消，再登出。']);
       expect(signOut).not.toHaveBeenCalled();
+    });
+
+    it('在其他畫面但沒有打到一半的字：直接可以登出', async () => {
+      const signOut = vi.fn();
+      const ask = fakeAsk(['signOut']);
+      const page = await signInFromChoice('s1', {
+        ask, auth: { signOut },
+        onDone: () => { container.innerHTML = '<div data-screen="editor"><input value="a"></div>'; },
+      });
+      syncSlot.querySelector('[data-action="sync-sign-out"]').click();
+      await vi.waitFor(() => expect(page.reload).toHaveBeenCalled());
+      expect(signOut).toHaveBeenCalled();
     });
 
     it('有沒同步的資料時登出提示不提供清除', async () => {
@@ -662,7 +679,7 @@ describe('wireSyncControls', () => {
       const page = await boot({
         ask,
         auth: { signIn: async () => signInAs(subs.shift())(), discardToken },
-        onDone: () => { container.innerHTML = '<div data-screen="editor"></div>'; },
+        onDone: () => { typedButUnsaved(); },
         engine: ({ onStatus }) => {
           expire = () => { status = { ...idleStatus, phase: 'auth', error: 'AUTH_EXPIRED' }; onStatus(status); };
           return fakeEngine({ runSync, getStatus: () => status });
@@ -673,7 +690,7 @@ describe('wireSyncControls', () => {
       syncSlot.querySelector('[data-action="sync-now"]').click();
       await vi.waitFor(() => expect(ask).toHaveBeenCalled());
 
-      expect(ask.messages()).toEqual(['請先儲存或放棄目前的修改，回到首頁後再換帳號。']);
+      expect(ask.messages()).toEqual(['這個畫面有還沒儲存的內容，請先儲存或取消，再換帳號。']);
       expect(discardToken).toHaveBeenCalled();
       expect(page.reload).not.toHaveBeenCalled();
       expect(runSync).toHaveBeenCalledTimes(1);
@@ -703,12 +720,12 @@ describe('wireSyncControls', () => {
       const ask = fakeAsk();
       const page = await boot({
         ask, auth: { signIn: signInAs('s1') },
-        onDone: () => { container.innerHTML = '<div data-screen="editor"></div>'; },
+        onDone: () => { typedButUnsaved(); },
       });
       container.querySelector('[data-action="continue-guest"]').click();
       syncSlot.querySelector('[data-action="sync-sign-in"]').click();
       await vi.waitFor(() => expect(ask).toHaveBeenCalled());
-      expect(ask.messages()).toEqual(['請先儲存或放棄目前的修改，回到首頁後再登入。']);
+      expect(ask.messages()).toEqual(['這個畫面有還沒儲存的內容，請先儲存或取消，再登入。']);
       expect(page.reload).not.toHaveBeenCalled();
     });
 
