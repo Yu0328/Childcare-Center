@@ -1,7 +1,7 @@
 // Every AI write is recorded as { store, uid, before, after } in portable (uid) form and saved as
 // one file; undo restores it only if nothing touched those records since.
 import { setWriteRecorder, addRecord, putRecord, deleteRecord, newUid } from '../src/storage/dbCore.js';
-import { findByUid, toPortable, fromPortable, sameContent } from './records.mjs';
+import { findByUid, toPortable, fromPortable, sameContent, refValues } from './records.mjs';
 
 const KEEP_MS = 30 * 24 * 3600 * 1000;
 
@@ -34,7 +34,7 @@ export function memoryBackend() {
 }
 
 const SUB = '復原紀錄';
-const NAME = /^undo-(.+Z)-(.+)\.json$/;
+const NAME = /^undo-(\d{4}-\d\d-\d\dT[\d:.]+Z)-(.+)\.json$/;
 
 export function driveBackend(mcpFolders) {
   return {
@@ -95,6 +95,18 @@ export function createUndoLog({ backend }) {
         if (!sameContent(now, after)) versions.push({ store, uid, before: firstBefore.get(uid), ai: after, now });
       }
       if (versions.length) return { ok: false, reason: '後來被改過', versions };
+
+      // Every old version must still point at records that exist (or that this undo re-adds),
+      // or the restore below would stop halfway.
+      const readded = new Set(changes.filter(c => c.before && !c.after).map(c => c.uid));
+      const missing = [];
+      for (const c of changes) {
+        if (!c.before) continue;
+        for (const [refStore, refUid] of refValues(c.store, c.before)) {
+          if (!readded.has(refUid) && !(await findByUid(refStore, refUid))) missing.push({ store: c.store, uid: c.uid, refStore, refUid });
+        }
+      }
+      if (missing.length) return { ok: false, reason: '參照的資料已不存在', missing };
 
       // Reverse order: children are removed before parents, re-added parents come before their children.
       const alias = new Map();

@@ -3,7 +3,7 @@ import '../../mcp/env.mjs';
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { startRecording, createUndoLog, memoryBackend } from '../../mcp/undo.mjs';
 import { findByUid, fromPortable } from '../../mcp/records.mjs';
-import { addChild, getChild, listChildren, deleteChild, addForm, deleteForm, updateForm, listFormsForChild, clearAllData } from '../../src/storage/db.js';
+import { addChild, getChild, listChildren, deleteChild, addForm, deleteForm, getForm, updateForm, listFormsForChild, clearAllData } from '../../src/storage/db.js';
 import { addRecord, putRecord, setWriteRecorder } from '../../src/storage/dbCore.js';
 
 const updateChild = async (id, changes) => putRecord('children', { ...(await getChild(id)), ...changes });
@@ -16,7 +16,8 @@ async function reset() {
 // Runs fn as one AI write and saves it to the log, the way a write tool will.
 async function recorded(log, tool, fn) {
   const rec = startRecording();
-  try { await fn(); } finally { var changes = rec.stop(); }
+  let changes;
+  try { await fn(); } finally { changes = rec.stop(); }
   return log.save({ id: `e${Math.random().toString(36).slice(2)}`, time: new Date().toISOString(), tool, args: {}, changes });
 }
 
@@ -77,6 +78,26 @@ describe('undo log', () => {
     const forms = await listFormsForChild(child.id);
     expect(forms.map(f => f.period)).toEqual(['2026-11']);
     expect(forms[0].uid).not.toBe(old.uid);
+  });
+
+  it('參照的資料不見了就整次不復原', async () => {
+    const a = await addChild({ name: '甲', birthDate: '2024-01-01' });
+    const b = await addChild({ name: '乙', birthDate: '2024-01-01' });
+    const form = await addForm({ childId: a.id, tier: 'Ⅱ', period: '2026-11' });
+    // The AI moves the form from 甲 to 乙, then renames 乙.
+    const entry = await recorded(log, 'compound', async () => {
+      await updateForm(form.id, { childId: b.id });
+      await updateChild(b.id, { name: '乙乙' });
+    });
+    // Later a teacher deletes 甲; undoing the move would point the form at nothing.
+    await deleteChild(a.id);
+    const result = await log.undo(entry.id);
+    expect(result).toEqual({
+      ok: false, reason: '參照的資料已不存在',
+      missing: [{ store: 'forms', uid: form.uid, refStore: 'children', refUid: a.uid }],
+    });
+    expect(await getChild(b.id)).toMatchObject({ name: '乙乙' });
+    expect(await getForm(form.id)).toMatchObject({ childId: b.id });
   });
 
   it('復原紀錄用 uid 存參照', async () => {

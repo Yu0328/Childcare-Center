@@ -10,7 +10,7 @@ export async function findByUid(store, uid) {
 }
 
 // The ref values a record holds: ids in local form, uids in portable form (idKeyObject keys are strings either way).
-function refValues(store, record) {
+export function refValues(store, record) {
   const out = [];
   for (const [key, ref] of Object.entries(storeSpec(store).refs)) {
     const value = record[key];
