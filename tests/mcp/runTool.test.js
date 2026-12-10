@@ -101,3 +101,15 @@ describe('runTool 寫入', () => {
   });
 
 });
+
+describe('閒置後第一次下載資料的提示', () => {
+  it('有提示時附在結果上，只附一次', async () => {
+    let notice = '這次先從 Google Drive 下載全部資料，花了 42 秒';
+    const session = { ensureFresh: async () => ({ stale: false }), takeStartupNotice: () => { const n = notice; notice = null; return n; } };
+    const read = { name: 'list_children', kind: 'read', input: {}, run: async () => ({ children: [] }) };
+    const first = await runTool(read, {}, { session });
+    const second = await runTool(read, {}, { session });
+    expect(first.startupNotice).toContain('42 秒');
+    expect(second.startupNotice).toBeUndefined();
+  });
+});

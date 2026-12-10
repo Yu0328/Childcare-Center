@@ -13,6 +13,8 @@ export function createSession({ drive, now = Date.now, onAuthExpired = () => {} 
   const photoFileIds = new Map();
   let conflicts = [];
   let lastOkAt = null;
+  // Set once, by the first successful sync of this process (the slow full download after idling).
+  let startupNotice = null;
 
   // The engine sees no cloud photos, so it never downloads, uploads or trashes any.
   const wrapped = {
@@ -44,8 +46,10 @@ export function createSession({ drive, now = Date.now, onAuthExpired = () => {} 
 
   const syncNow = () => enqueue(async () => {
     conflicts = [];
+    const startedAt = now();
     const status = await engine.runSync();
     if (status.phase === 'done' && !status.error) {
+      if (lastOkAt === null) startupNotice = `這次先從 Google Drive 下載全部資料，花了 ${Math.round((now() - startedAt) / 1000)} 秒`;
       lastOkAt = now();
       return { ok: true, conflicts: [...conflicts] };
     }
@@ -59,7 +63,9 @@ export function createSession({ drive, now = Date.now, onAuthExpired = () => {} 
     return r.ok ? { stale: false } : { stale: true, reason: r.reason };
   };
 
-  return { ensureFresh, syncNow, enqueue, photoFileIds, drive };
+  const takeStartupNotice = () => { const n = startupNotice; startupNotice = null; return n; };
+
+  return { ensureFresh, syncNow, enqueue, photoFileIds, drive, takeStartupNotice };
 }
 
 export function createRealSession(env) {

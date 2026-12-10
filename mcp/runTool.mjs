@@ -57,11 +57,17 @@ async function runWrite(tool, args, { session, undoLog }, kind) {
 export function runTool(tool, args, ctx) {
   const { session } = ctx;
   return serialize(session, async () => {
-    if (tool.kind === 'read') {
-      const fresh = await session.ensureFresh();
-      const result = await tool.run(args, ctx);
-      return fresh.stale ? { ...result, stale: true, reason: fresh.reason } : result;
-    }
-    return runWrite(tool, args, ctx, tool.kind);
+    const result = await runOne(tool, args, ctx);
+    const notice = session.takeStartupNotice?.();
+    return notice && result && typeof result === 'object' ? { ...result, startupNotice: notice } : result;
   });
+}
+
+async function runOne(tool, args, ctx) {
+  if (tool.kind === 'read') {
+    const fresh = await ctx.session.ensureFresh();
+    const result = await tool.run(args, ctx);
+    return fresh.stale ? { ...result, stale: true, reason: fresh.reason } : result;
+  }
+  return runWrite(tool, args, ctx, tool.kind);
 }

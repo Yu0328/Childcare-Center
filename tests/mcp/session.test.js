@@ -138,3 +138,18 @@ describe('createSession', () => {
     expect(drive.listCloud).toHaveBeenCalledTimes(2);
   });
 });
+
+describe('takeStartupNotice', () => {
+  it('第一次同步成功後給一次花了幾秒，之後不再給', async () => {
+    let t = 0;
+    const drive = { ensureFolder: async () => 'folder', listCloud: async () => { t += 42_000; return { records: new Map(), photos: new Map(), cloudNow: new Date().toUTCString() }; },
+      uploadRecord: async () => ({ fileId: 'f' }), downloadRecord: async () => ({}), uploadPhoto: async () => ({}), downloadPhoto: async () => new Blob(['x']), trashFile: async () => {} };
+    const session = createSession({ drive, now: () => t });
+    expect(session.takeStartupNotice()).toBeNull();
+    await session.syncNow();
+    expect(session.takeStartupNotice()).toContain('42 秒');
+    expect(session.takeStartupNotice()).toBeNull();
+    await session.syncNow();
+    expect(session.takeStartupNotice()).toBeNull();
+  });
+});
