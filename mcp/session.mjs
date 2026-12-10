@@ -33,6 +33,8 @@ export function createSession({ drive, now = Date.now, onAuthExpired = () => {} 
     },
   });
 
+  // Tool-time callers must go through runTool's queue (mcp/runTool.mjs), not call these directly;
+  // syncNow/ensureFresh enqueue here themselves, so calling them from inside enqueue would deadlock.
   let tail = Promise.resolve();
   const enqueue = fn => {
     const run = tail.then(fn);

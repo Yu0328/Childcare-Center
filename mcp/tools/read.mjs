@@ -114,7 +114,7 @@ export const readTools = [
     }),
 
   read('list_indicators', '查發展指標（代碼、說明、活動名稱）。可用年齡層（Ⅰ–Ⅵ）或領域篩選；寫紀錄要引用指標時使用。',
-    { tier: z.enum(TIERS.map(t => t.code)).optional(), domain: z.string().optional().describe('領域代號') },
+    { tier: z.enum(TIERS.map(t => t.code)).optional(), domain: z.coerce.number().int().optional().describe('領域代號（數字）') },
     async ({ tier, domain }) => ({
       indicators: INDICATORS.filter(i => (!tier || i.tier === tier) && (!domain || i.domain === domain))
         .map(({ code, tier, domain, domainName, description, activityName }) => ({ code, tier, domain, domainName, description, activityName })),

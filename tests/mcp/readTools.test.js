@@ -1,4 +1,5 @@
 import '../../mcp/env.mjs';
+import { z } from 'zod';
 import { describe, it, expect, beforeEach } from 'vitest';
 import { readTools } from '../../mcp/tools/read.mjs';
 import { runTool } from '../../mcp/runTool.mjs';
@@ -61,6 +62,11 @@ describe('讀取工具', () => {
     const r = await call('list_indicators', { tier: 'Ⅳ' });
     expect(r.indicators.length).toBeGreaterThan(0);
     expect(r.indicators.every(i => i.tier === 'Ⅳ')).toBe(true);
+  });
+  it('list_indicators 可篩領域', async () => {
+    const r = await call('list_indicators', z.object(tool('list_indicators').input).parse({ domain: 1 }));
+    expect(r.indicators.length).toBeGreaterThan(0);
+    expect(r.indicators.every(i => i.domain === 1)).toBe(true);
   });
   it('get_indicator_progress', async () => {
     expect((await call('get_indicator_progress', { childUid: 'c1' })).progress['Ⅳ-1-1']).toBe('achieved');

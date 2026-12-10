@@ -12,6 +12,7 @@ function setup(syncs) {
 }
 const ok = { ok: true, conflicts: [] };
 const writer = name => ({ name: 'add_child', kind: 'write', input: {}, run: async () => { await addChild({ name, birthDate: '2025-01-01' }); return { done: true }; } });
+const driveLikeBackend = () => { const items = []; return { items, write: async e => void items.push(structuredClone(e)), index: async () => items.map((e, i) => ({ key: i, id: e.id, time: e.time })), load: async k => items[k], remove: async () => {} }; };
 
 describe('runTool 寫入', () => {
   beforeEach(clearAllData);
@@ -59,5 +60,35 @@ describe('runTool 寫入', () => {
   it('undo_write 找不到紀錄時回報原因', async () => {
     const { ctx } = setup([]);
     expect(await runTool({ name: 'undo_write', kind: 'undo' }, { undoId: 'nope' }, ctx)).toMatchObject({ ok: false });
+  });
+
+  it('同時兩個呼叫依序執行', async () => {
+    const { ctx } = setup([]);
+    const marks = [];
+    const slow = id => ({ name: 't', kind: 'read', input: {}, run: async () => { marks.push(`s${id}`); await new Promise(r => setTimeout(r, 20)); marks.push(`e${id}`); return {}; } });
+    await Promise.all([runTool(slow(1), {}, ctx), runTool(slow(2), {}, ctx)]);
+    expect(marks).toEqual(['s1', 'e1', 's2', 'e2']);
+  });
+  it('有衝突時復原紀錄只存一筆（含衝突）', async () => {
+    const { ctx } = setup([ok, { ok: true, conflicts: [{ uid: 'x', store: 'children', fields: ['name'] }] }]);
+    ctx.undoLog = createUndoLog({ backend: driveLikeBackend() });
+    await runTool(writer('小明'), {}, ctx);
+    const list = await ctx.undoLog.list();
+    expect(list).toHaveLength(1);
+    expect(list[0].conflicts).toHaveLength(1);
+  });
+  it('寫入後同步丟錯仍只存一筆', async () => {
+    const { ctx, syncNow } = setup([ok]);
+    syncNow.mockImplementationOnce(async () => ok).mockImplementationOnce(async () => { throw new Error('網路斷了'); });
+    ctx.undoLog = createUndoLog({ backend: driveLikeBackend() });
+    await expect(runTool(writer('小明'), {}, ctx)).rejects.toThrow('網路斷了');
+    expect(await ctx.undoLog.list()).toHaveLength(1);
+  });
+  it('工具寫了一半才出錯仍存復原紀錄', async () => {
+    const { ctx } = setup([]);
+    const bad = { name: 'bad', kind: 'write', input: {}, run: async () => { await addChild({ name: '半途', birthDate: '2025-01-01' }); throw new Error('壞掉了'); } };
+    const r = await runTool(bad, {}, ctx);
+    expect(r.error).toBe('壞掉了');
+    expect((await ctx.undoLog.list())[0].id).toBe(r.undoId);
   });
 });
