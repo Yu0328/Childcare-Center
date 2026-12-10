@@ -26,7 +26,7 @@ async function splitPlan(plan) {
   await splitSharedItems(plan, children);
 }
 
-const needPlan = async uid => {
+export const needPlan = async uid => {
   const plan = await need('monthlyCoursePlans', uid, '月計畫');
   await splitPlan(plan);
   return plan;
