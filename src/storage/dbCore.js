@@ -216,6 +216,15 @@ function notifyWrite() {
   if (writeListener) writeListener();
 }
 
+// The MCP server's undo log: gets every write's { store, before, after } (before null for an add,
+// after null for a delete). Awaited, so the recorder can look up related records while they exist.
+// Teacher builds never set one; the extra read in putRecord only happens when one is set.
+let writeRecorder = null;
+
+export function setWriteRecorder(fn) {
+  writeRecorder = fn;
+}
+
 export async function addRecord(storeName, record) {
   // uid/updatedAt are honored when supplied so restoring a backup keeps a record's sync
   // identity instead of looking like a brand-new record to every other device.
@@ -226,6 +235,7 @@ export async function addRecord(storeName, record) {
   };
   const stored = await withStoredPhotos(stamped);
   const id = await runRequest(storeName, 'readwrite', store => store.add(stored));
+  if (writeRecorder) await writeRecorder({ store: storeName, before: null, after: { ...stamped, id } });
   notifyWrite();
   return { ...stamped, id };
 }
@@ -235,7 +245,11 @@ export async function putRecord(storeName, record) {
   // record, which would otherwise carry the old timestamp straight back in.
   const stamped = { ...record, uid: record.uid || newUid(), updatedAt: new Date().toISOString() };
   const stored = await withStoredPhotos(stamped);
+  const before = writeRecorder && record.id != null
+    ? await runRequest(storeName, 'readonly', store => store.get(record.id))
+    : null;
   await runRequest(storeName, 'readwrite', store => store.put(stored));
+  if (writeRecorder) await writeRecorder({ store: storeName, before: before || null, after: stamped });
   notifyWrite();
   return stamped;
 }
@@ -253,5 +267,6 @@ export async function deleteRecord(storeName, id) {
       store.put({ uid: existing.uid, store: storeName, deletedAt: new Date().toISOString() })
     );
   }
+  if (writeRecorder && existing) await writeRecorder({ store: storeName, before: existing, after: null });
   notifyWrite();
 }

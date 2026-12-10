@@ -1,0 +1,128 @@
+// Every AI write is recorded as { store, uid, before, after } in portable (uid) form and saved as
+// one file; undo restores it only if nothing touched those records since.
+import { setWriteRecorder, addRecord, putRecord, deleteRecord, newUid } from '../src/storage/dbCore.js';
+import { findByUid, toPortable, fromPortable, sameContent } from './records.mjs';
+
+const KEEP_MS = 30 * 24 * 3600 * 1000;
+
+export function startRecording() {
+  const changes = [];
+  setWriteRecorder(async ({ store, before, after }) => {
+    changes.push({
+      store,
+      uid: (after || before).uid,
+      before: before && await toPortable(store, before),
+      after: after && await toPortable(store, after),
+    });
+  });
+  return {
+    stop() {
+      setWriteRecorder(null);
+      return changes;
+    },
+  };
+}
+
+export function memoryBackend() {
+  const entries = new Map();
+  return {
+    async write(entry) { entries.set(entry.id, structuredClone(entry)); },
+    async index() { return [...entries.values()].map(e => ({ key: e.id, id: e.id, time: e.time })); },
+    async load(key) { return structuredClone(entries.get(key)); },
+    async remove(key) { entries.delete(key); },
+  };
+}
+
+const SUB = '復原紀錄';
+const NAME = /^undo-(.+Z)-(.+)\.json$/;
+
+export function driveBackend(mcpFolders) {
+  return {
+    async write(entry) {
+      const bytes = new TextEncoder().encode(JSON.stringify(entry));
+      await mcpFolders.uploadFile(SUB, `undo-${entry.time}-${entry.id}.json`, bytes, 'application/json');
+    },
+    async index() {
+      return (await mcpFolders.listFiles(SUB)).flatMap(file => {
+        const m = NAME.exec(file.name);
+        return m ? [{ key: file.fileId, id: m[2], time: m[1] }] : [];
+      });
+    },
+    load: fileId => mcpFolders.downloadJson(fileId),
+    remove: fileId => mcpFolders.trash(fileId),
+  };
+}
+
+export function createUndoLog({ backend }) {
+  async function newestFirst() {
+    return (await backend.index()).sort((a, b) => b.time.localeCompare(a.time));
+  }
+
+  return {
+    async save(entry) {
+      await backend.write(entry);
+      return entry;
+    },
+
+    async list({ limit = 20 } = {}) {
+      const items = (await newestFirst()).slice(0, limit);
+      return Promise.all(items.map(item => backend.load(item.key)));
+    },
+
+    async prune(nowMs) {
+      for (const item of await backend.index()) {
+        if (nowMs - Date.parse(item.time) > KEEP_MS) await backend.remove(item.key);
+      }
+    },
+
+    // Not recorded here; the caller wraps it in startRecording() so an undo can itself be undone.
+    async undo(entryId) {
+      const item = (await backend.index()).find(i => i.id === entryId);
+      if (!item) throw new Error(`找不到復原紀錄 ${entryId}`);
+      const { changes } = await backend.load(item.key);
+
+      // All-or-nothing: each record must still be what the AI's last write to it left.
+      const firstBefore = new Map();
+      const lastAfter = new Map();
+      for (const c of changes) {
+        if (!firstBefore.has(c.uid)) firstBefore.set(c.uid, c.before);
+        lastAfter.set(c.uid, { store: c.store, after: c.after });
+      }
+      const versions = [];
+      for (const [uid, { store, after }] of lastAfter) {
+        const current = await findByUid(store, uid);
+        const now = current && await toPortable(store, current);
+        if (!sameContent(now, after)) versions.push({ store, uid, before: firstBefore.get(uid), ai: after, now });
+      }
+      if (versions.length) return { ok: false, reason: '後來被改過', versions };
+
+      // Reverse order: children are removed before parents, re-added parents come before their children.
+      const alias = new Map();
+      for (const c of [...changes].reverse()) {
+        const uid = alias.get(c.uid) ?? c.uid;
+        if (!c.before) {
+          const current = await findByUid(c.store, uid);
+          if (current) await deleteRecord(c.store, current.id);
+          continue;
+        }
+        const record = await fromPortable(c.store, c.before, alias);
+        if (!record) throw new Error(`復原時找不到 ${c.store} ${c.uid} 參照的紀錄`);
+        if (!c.after) {
+          // The old uid has a tombstone that would win in sync, so it comes back as a new record.
+          const { updatedAt, ...rest } = record;
+          const added = await addRecord(c.store, { ...rest, uid: newUid() });
+          alias.set(c.uid, added.uid);
+          continue;
+        }
+        const current = await findByUid(c.store, uid);
+        if (record.photos && current?.photos) {
+          // Keep this device's photo bytes; the portable form only has descriptors.
+          const local = new Map(current.photos.map(p => [p.photoUid, p]));
+          record.photos = record.photos.map(p => ({ ...local.get(p.photoUid), ...p }));
+        }
+        await putRecord(c.store, { ...record, uid, id: current.id });
+      }
+      return { ok: true, restored: changes.length };
+    },
+  };
+}
