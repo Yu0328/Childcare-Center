@@ -41,8 +41,30 @@ describe('適性紀錄寫入工具', () => {
     rep = await call('get_parent_report', { uid: r.uid });
     expect(rep.coursePlan[0].activityName).toBe('改名');
     expect(rep.coursePlan[0].occurrences.map(o => o.date).sort()).toEqual(['2026-11-04', '2026-11-05']);
+    expect(rep.coursePlan[0].occurrences.find(o => o.date === '2026-11-05')).toMatchObject({ absent: true, courseChanged: false, status: 'developed' });
+    expect(rep.coursePlan[0].occurrences.find(o => o.date === '2026-11-04')).toMatchObject({ absent: false, status: 'developing' });
     await call('delete_course_plan_entry', { uid: e.uid });
     expect((await call('get_parent_report', { uid: r.uid })).coursePlan).toEqual([]);
+  });
+
+  it('整批取代實施日期時沿用既有紀錄的 uid', async () => {
+    const { r } = await setup();
+    const e = await call('add_course_plan_entry', { reportUid: r.uid, indicatorCode: 'Ⅳ-1-1', occurrences: [{ date: '2026-11-03' }, { date: '2026-11-04' }, { date: '2026-11-09' }] });
+    const occ = async () => (await call('get_parent_report', { uid: r.uid })).coursePlan[0].occurrences;
+    const [a, b] = await occ().then(l => ['2026-11-03', '2026-11-04'].map(d => l.find(o => o.date === d)));
+    await call('set_course_occurrences', { entryUid: e.uid, occurrences: [{ date: '2026-11-03' }, { date: '2026-11-04', status: 'developing', note: '改' }, { date: '2026-11-10' }] });
+    const after = await occ();
+    expect(after).toHaveLength(3);
+    expect(after.find(o => o.date === '2026-11-03')).toEqual(a);
+    expect(after.find(o => o.date === '2026-11-04')).toMatchObject({ uid: b.uid, status: 'developing', note: '改' });
+    expect(after.find(o => o.date === '2026-11-09')).toBeUndefined();
+  });
+
+  it('領域只能是畫面上有的、指標必須存在', async () => {
+    const { r } = await setup();
+    await expect(call('add_development_record', { reportUid: r.uid, domain: 9, narrative: 'x' })).rejects.toThrow();
+    expect(z.object(tool('add_development_record').input).safeParse({ reportUid: 'x', domain: 9, narrative: 'x' }).success).toBe(false);
+    await expect(call('add_course_plan_entry', { reportUid: r.uid, indicatorCode: 'Ⅳ-9-99' })).rejects.toThrow();
   });
 
   it('請假和更換課程不能同時勾', async () => {

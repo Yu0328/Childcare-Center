@@ -4,12 +4,12 @@ import { need, write, toPeriod, periodArg, tierArg, dateArg, uidArg, defined } f
 import {
   addParentReport, updateParentReport,
   addCoursePlanEntry, updateCoursePlanEntry, deleteCoursePlanEntry,
-  addCourseOccurrence, listCourseOccurrencesForEntry, deleteCourseOccurrence,
+  addCourseOccurrence, updateCourseOccurrence, listCourseOccurrencesForEntry, deleteCourseOccurrence,
   addDevelopmentRecordEntry, updateDevelopmentRecordEntry, deleteDevelopmentRecordEntry,
   addBehaviorObservation, updateBehaviorObservation, deleteBehaviorObservation,
   updateHighlightEntry, updateHighlightCaptionPart,
 } from '../../src/storage/parentReportDb.js';
-import { normalizeIndicatorCode, getIndicator } from '../../src/data/indicators.js';
+import { normalizeIndicatorCode, getIndicator, DOMAINS } from '../../src/data/indicators.js';
 import { validCaptionGroups, captionFields } from '../../src/domain/highlightCaptions.js';
 
 const occurrenceArg = z.object({
@@ -27,14 +27,28 @@ const toOccurrence = ({ date, status = 'developed', absent = false, courseChange
 };
 const occurrencesArg = z.array(occurrenceArg).describe('實施日期清單');
 
+// Like the screen: edit matching dates in place (uid kept), delete leftovers, add only new ones.
 async function replaceOccurrences(entryId, occurrences) {
   const list = occurrences.map(toOccurrence); // validate everything before touching anything
-  for (const o of await listCourseOccurrencesForEntry(entryId)) await deleteCourseOccurrence(o.id);
-  for (const o of list) await addCourseOccurrence({ entryId, ...o });
+  const unused = await listCourseOccurrencesForEntry(entryId);
+  for (const o of list) {
+    const i = unused.findIndex(x => x.date === o.date);
+    if (i < 0) { await addCourseOccurrence({ entryId, ...o }); continue; }
+    const [old] = unused.splice(i, 1);
+    const changes = Object.fromEntries(Object.entries(o).filter(([k, v]) => (old[k] ?? (k === 'note' ? '' : false)) !== v));
+    if (Object.keys(changes).length) await updateCourseOccurrence(old.id, changes);
+  }
+  for (const old of unused) await deleteCourseOccurrence(old.id);
 }
 
 const entryIds = async uids => Promise.all((uids || []).map(async u => (await need('coursePlanEntries', u, '課程計畫項目')).id));
-const domainArg = z.coerce.number().int().min(1).describe('領域代號（數字，見 list_indicators）');
+const domainArg = z.coerce.number().int().refine(d => DOMAINS.some(x => x.id === d), { message: '沒有這個領域' }).describe('領域代號（數字，見 list_indicators）');
+const checkDomain = d => { if (!DOMAINS.some(x => x.id === Number(d))) throw new Error(`沒有領域 ${d}`); };
+const knownCode = code => {
+  const c = normalizeIndicatorCode(code);
+  if (!getIndicator(c)) throw new Error(`找不到指標 ${code}`);
+  return c;
+};
 
 export const reportTools = [
   write('add_parent_report', '為幼兒新增一份當月的適性紀錄（家長版）。', { childUid: uidArg, tier: tierArg, period: periodArg },
@@ -55,7 +69,7 @@ export const reportTools = [
     async ({ reportUid, indicatorCode, activityName, indicatorText, occurrences = [] }) => {
       const report = await need('parentReports', reportUid, '適性紀錄');
       const list = occurrences.map(toOccurrence);
-      const code = normalizeIndicatorCode(indicatorCode);
+      const code = knownCode(indicatorCode);
       const ind = getIndicator(code);
       const e = await addCoursePlanEntry({ reportId: report.id, indicatorCode: code, activityName: activityName ?? ind?.activityName ?? '', indicatorText: indicatorText ?? ind?.description ?? '' });
       for (const o of list) await addCourseOccurrence({ entryId: e.id, ...o });
@@ -65,7 +79,7 @@ export const reportTools = [
   write('update_course_plan_entry', '修改課程計畫項目的指標、活動名稱或指標內容，只改有給的欄位。',
     { uid: uidArg, indicatorCode: z.string().optional(), activityName: z.string().optional(), indicatorText: z.string().optional() },
     async ({ uid, indicatorCode, ...rest }) => {
-      await updateCoursePlanEntry((await need('coursePlanEntries', uid, '課程計畫項目')).id, defined({ ...rest, indicatorCode: indicatorCode && normalizeIndicatorCode(indicatorCode) }));
+      await updateCoursePlanEntry((await need('coursePlanEntries', uid, '課程計畫項目')).id, defined({ ...rest, indicatorCode: indicatorCode && knownCode(indicatorCode) }));
       return { uid };
     }),
 
@@ -85,6 +99,7 @@ export const reportTools = [
   write('add_development_record', '新增一筆適性發展紀錄（某領域的敘述），可連結本份紀錄的課程計畫項目。',
     { reportUid: uidArg, domain: domainArg, courseEntryUids: z.array(uidArg).default([]), narrative: z.string() },
     async ({ reportUid, domain, courseEntryUids = [], narrative }) => {
+      checkDomain(domain);
       const report = await need('parentReports', reportUid, '適性紀錄');
       const d = await addDevelopmentRecordEntry({ reportId: report.id, domain, courseEntryIds: await entryIds(courseEntryUids), narrative });
       return { uid: d.uid };
@@ -93,6 +108,7 @@ export const reportTools = [
   write('update_development_record', '修改適性發展紀錄的領域、連結的項目或敘述，只改有給的欄位。',
     { uid: uidArg, domain: domainArg.optional(), courseEntryUids: z.array(uidArg).optional(), narrative: z.string().optional() },
     async ({ uid, domain, courseEntryUids, narrative }) => {
+      if (domain !== undefined) checkDomain(domain);
       const d = await need('developmentRecordEntries', uid, '適性發展紀錄');
       await updateDevelopmentRecordEntry(d.id, defined({ domain, narrative, courseEntryIds: courseEntryUids && await entryIds(courseEntryUids) }));
       return { uid };
