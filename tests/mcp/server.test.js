@@ -1,6 +1,7 @@
 import '../../mcp/env.mjs';
 import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vitest';
 import { z } from 'zod';
+import { connect as rawConnect } from 'node:net';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { createApp } from '../../mcp/server.mjs';
@@ -92,5 +93,34 @@ describe('MCP HTTP 伺服器', () => {
     const r = await client.callTool({ name: 'get_child_overview', arguments: { uid: 'nope' } });
     expect(r.isError).toBe(true);
     await client.close();
+  });
+});
+
+const raw = line => new Promise((resolve, reject) => {
+  const sock = rawConnect(server.address().port, '127.0.0.1', () => sock.write(`${line}\r\nHost: x\r\nConnection: close\r\n\r\n`));
+  let out = '';
+  sock.on('data', d => { out += d; });
+  sock.on('end', () => resolve(out));
+  sock.on('error', reject);
+});
+
+describe('MCP HTTP 伺服器防護', () => {
+  it('壞掉的網址不會讓伺服器當掉', async () => {
+    expect(await raw('GET //[ HTTP/1.1')).toMatch(/^HTTP\/1\.1 4\d\d/);
+    expect((await fetch(`${url}/healthz`)).status).toBe(200);
+  });
+  it('GET 與 DELETE /mcp 回 405', async () => {
+    for (const method of ['GET', 'DELETE']) {
+      const res = await fetch(`${url}/mcp`, { method, headers: { Authorization: `Bearer ${KEY}` } });
+      expect(res.status).toBe(405);
+      expect(await res.json()).toEqual({ jsonrpc: '2.0', error: { code: -32000, message: 'Method not allowed.' }, id: null });
+    }
+  });
+  it('GET /mcp 沒金鑰仍回 401', async () => {
+    expect((await fetch(`${url}/mcp`)).status).toBe(401);
+  });
+  it('Bearer 大小寫不拘', async () => {
+    expect((await post({ Authorization: `bearer ${KEY}` })).status).toBe(200);
+    expect((await post({ Authorization: `bearer ${KEY}x` })).status).toBe(401);
   });
 });

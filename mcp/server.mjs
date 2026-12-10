@@ -19,7 +19,7 @@ function buildMcp(tools, ctx) {
     server.registerTool(tool.name, { description: tool.description, inputSchema: tool.input }, async args => {
       try {
         const result = await runTool(tool, args, ctx);
-        return text(result, result && 'error' in result);
+        return text(result, typeof result === 'object' && result !== null && 'error' in result);
       } catch (e) {
         return text({ error: e.message }, true);
       }
@@ -28,30 +28,35 @@ function buildMcp(tools, ctx) {
   return server;
 }
 
-const authorized = (header, apiKey) => {
-  const got = Buffer.from(header || '');
-  const want = Buffer.from(`Bearer ${apiKey}`);
+const authorized = (header = '', apiKey) => {
+  const m = /^bearer (.*)$/is.exec(header);
+  const got = Buffer.from(m ? m[1] : '');
+  const want = Buffer.from(apiKey);
   return got.length === want.length && timingSafeEqual(got, want);
 };
 
+const NOT_ALLOWED = JSON.stringify({ jsonrpc: '2.0', error: { code: -32000, message: 'Method not allowed.' }, id: null });
+
 export function createApp({ tools, ctx, apiKey }) {
-  return createServer(async (req, res) => {
-    const path = new URL(req.url, 'http://x').pathname;
+  const handle = async (req, res) => {
+    const path = req.url.split('?')[0];
     if (path === '/healthz' && req.method === 'GET') return res.writeHead(200, { 'Content-Type': 'text/plain' }).end('ok');
     if (path !== '/mcp') return res.writeHead(404).end();
     if (!authorized(req.headers.authorization, apiKey)) return res.writeHead(401).end();
-    // Stateless: a fresh server + transport per request, nothing kept between requests.
+    // Stateless: a GET would open an SSE stream that never ends and keep the replica from scaling to zero.
+    if (req.method !== 'POST') return res.writeHead(405, { 'Content-Type': 'application/json', Allow: 'POST' }).end(NOT_ALLOWED);
+    // A fresh server + transport per request, nothing kept between requests.
     const mcp = buildMcp(tools, ctx);
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
     res.on('close', () => { transport.close(); mcp.close(); });
-    try {
-      await mcp.connect(transport);
-      await transport.handleRequest(req, res);
-    } catch (e) {
-      console.error('MCP 請求失敗', e);
-      if (!res.headersSent) res.writeHead(500).end();
-    }
-  });
+    await mcp.connect(transport);
+    await transport.handleRequest(req, res);
+  };
+  // Public endpoint: no request may reach an unhandled rejection, which would exit Node.
+  return createServer((req, res) => handle(req, res).catch(e => {
+    console.error('請求失敗', e);
+    if (!res.headersSent) res.writeHead(500).end(); else res.end();
+  }));
 }
 
 const REQUIRED = ['MCP_API_KEY', 'GOOGLE_CLIENT_ID', 'GOOGLE_CLIENT_SECRET', 'GOOGLE_REFRESH_TOKEN'];

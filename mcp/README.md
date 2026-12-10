@@ -75,6 +75,7 @@ az containerapp create \
 - `GOOGLE_CLIENT_ID`、`GOOGLE_CLIENT_SECRET` 在第 1 步的 `google-client.json` 裡（`client_id`、`client_secret`）。
 - `--min-replicas 0`：沒人用時主機會停下來不收費，下次有人連進來時再開，第一次回應會慢幾秒。
 - `--max-replicas 1`：最多只開一台，資料不會兩邊打架。
+- 上面的指令把金鑰和 Google 通行證打在指令裡，會留在終端機的指令紀錄。做完後清掉：PowerShell 執行 `Remove-Item (Get-PSReadLineOption).HistorySavePath`，Git Bash 執行 `history -c; rm ~/.bash_history`。
 
 建好後查網址：
 
