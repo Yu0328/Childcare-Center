@@ -26,6 +26,22 @@ describe('createTokenProvider', () => {
     expect(await p.getAccessToken()).toBe('t2');
   });
 
+  it('同時多個請求在過期時只 POST 一次', async () => {
+    let n = 0;
+    const fetchImpl = async () => { n++; await new Promise(r => setTimeout(r, 5)); return json({ access_token: 'a', expires_in: 3600 }); };
+    const p = createTokenProvider({ ...opts, fetchImpl });
+    await Promise.all([p.getAccessToken(), p.getAccessToken(), p.getAccessToken()]);
+    expect(n).toBe(1);
+  });
+
+  it('invalidate 後重拿 token', async () => {
+    let n = 0;
+    const p = createTokenProvider({ ...opts, fetchImpl: async () => json({ access_token: 't' + ++n, expires_in: 3600 }) });
+    await p.getAccessToken();
+    p.invalidate();
+    expect(await p.getAccessToken()).toBe('t2');
+  });
+
   it('Google 拒絕 refresh token 時丟 AuthExpiredError', async () => {
     const p = createTokenProvider({ ...opts, fetchImpl: async () => json({ error: 'invalid_grant' }, 400) });
     await expect(p.getAccessToken()).rejects.toBeInstanceOf(AuthExpiredError);
@@ -48,5 +64,26 @@ describe('createMcpFolders', () => {
     expect(creates).toEqual(['育英MCP', '匯出']);
     await f.uploadFile('匯出', 'b.docx', new Uint8Array([2]), 'application/x');
     expect(creates).toHaveLength(2);
+  });
+
+  it('第一次失敗後資料夾快取不會卡死', async () => {
+    let fail = true;
+    const fetchImpl = async (url, init = {}) => {
+      url = String(url);
+      if (fail) { fail = false; return json({}, 500); }
+      if (init.method === 'POST' && url.includes('uploadType=multipart')) return json({ id: 'f', webViewLink: 'w' });
+      if (init.method === 'POST') return json({ id: 'd' });
+      return json({ files: [] });
+    };
+    const f = createMcpFolders({ getAccessToken: async () => 'a', fetchImpl });
+    await expect(f.listFiles('匯出')).rejects.toThrow();
+    await expect(f.uploadFile('匯出', 'a', new Uint8Array([1]), 'x')).resolves.toMatchObject({ fileId: 'f' });
+  });
+
+  it('Drive 回 401 時呼叫 invalidate', async () => {
+    let invalidated = 0;
+    const f = createMcpFolders({ getAccessToken: async () => 'a', invalidate: () => invalidated++, fetchImpl: async () => json({}, 401) });
+    await expect(f.trash('x')).rejects.toBeInstanceOf(AuthExpiredError);
+    expect(invalidated).toBe(1);
   });
 });
