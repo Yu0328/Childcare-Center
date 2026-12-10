@@ -13,10 +13,12 @@
     "video:phone": "node video/make.mjs tutorial-phone"
   },
   "devDependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
     "esbuild": "^0.28.2",
     "fake-indexeddb": "^6.0.0",
     "jsdom": "^25.0.0",
-    "vitest": "^5.0.5"
+    "vitest": "^5.0.5",
+    "zod": "^4.6.7"
   },
   "dependencies": {
     "docx": "^9.0.2",
