@@ -171,4 +171,20 @@ describe('彙整、套用、匯入與匯出', () => {
     const imported = await call('import_word', { base64: plan });
     expect(imported).toMatchObject({ type: 'monthly-plan', childUids: [out.childUid] });
   });
+
+  it('匯入的 Word 內容不進復原紀錄', async () => {
+    const c = await call('add_child', { name: '王小明', birthDate: '2024-11-20' });
+    const f = await call('add_assessment_form', { childUid: c.uid, tier: 'Ⅳ', period });
+    await call('add_observation', { formUid: f.uid, indicatorCode: 'Ⅳ-1-1', date: '2026-11-04' });
+    await call('export_word', { kind: 'assessment_form', uid: f.uid });
+    const base64 = Buffer.from(uploads[0].bytes).toString('base64');
+    await clearAllData();
+    const out = await call('import_word', { base64, filename: 'a.docx' });
+    const [entry] = await ctx.undoLog.list({ limit: 1 });
+    expect(entry.id).toBe(out.undoId);
+    expect(entry.args.filename).toBe('a.docx');
+    expect(JSON.stringify(entry)).not.toContain(base64.slice(0, 200));
+    expect(JSON.stringify(await call('list_recent_writes', {}))).not.toContain(base64.slice(0, 200));
+    await expect(call('import_word', { base64, birthDate: '2024/11/20' })).rejects.toThrow();
+  });
 });

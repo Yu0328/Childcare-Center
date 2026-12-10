@@ -13,7 +13,12 @@ const serialize = (session, fn) => {
 const strings = v => (typeof v === 'string' ? [v] : v && typeof v === 'object' ? Object.values(v).flatMap(strings) : []);
 const todayHits = changes => [...new Set(changes.flatMap(c => strings(c.after)).flatMap(t => TODAY_WORDS.filter(w => t.includes(w))))];
 
-const newEntry = (tool, args, changes) => ({ id: crypto.randomUUID(), time: new Date().toISOString(), tool, args, changes });
+// The undo log goes to Drive and back to the AI: a long string (e.g. import_word's .docx base64, photos included) is left out.
+const MAX_ARG_CHARS = 2000;
+const redact = v => (typeof v === 'string' ? (v.length > MAX_ARG_CHARS ? `<已省略 ${v.length} 字元>` : v)
+  : Array.isArray(v) ? v.map(redact)
+  : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, redact(x)])) : v);
+const newEntry = (tool, args, changes) => ({ id: crypto.randomUUID(), time: new Date().toISOString(), tool, args: redact(args), changes });
 
 async function runWrite(tool, args, { session, undoLog }, kind) {
   const pre = await session.syncNow();
