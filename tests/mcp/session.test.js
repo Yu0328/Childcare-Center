@@ -128,4 +128,13 @@ describe('createSession', () => {
     const r = await createSession({ drive }).ensureFresh();
     expect(r).toEqual({ stale: true, reason: '無法連到 Google Drive' });
   });
+
+  it('部分記錄傳輸失敗不算成功，也不當作剛同步過', async () => {
+    const drive = fakeDrive({ records: cloudChild() });
+    drive.downloadRecord = async () => { throw new Error('boom'); };
+    const session = createSession({ drive, now: () => 1 });
+    expect(await session.syncNow()).toMatchObject({ ok: false, reason: '無法連到 Google Drive' });
+    expect(await session.ensureFresh()).toEqual({ stale: true, reason: '無法連到 Google Drive' });
+    expect(drive.listCloud).toHaveBeenCalledTimes(2);
+  });
 });

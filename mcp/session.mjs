@@ -43,12 +43,12 @@ export function createSession({ drive, now = Date.now, onAuthExpired = () => {} 
   const syncNow = () => enqueue(async () => {
     conflicts = [];
     const status = await engine.runSync();
-    if (status.phase === 'done') {
+    if (status.phase === 'done' && !status.error) {
       lastOkAt = now();
-      return { ok: true, conflicts };
+      return { ok: true, conflicts: [...conflicts] };
     }
     if (status.phase === 'auth') onAuthExpired();
-    return { ok: false, reason: REASONS[status.phase] || REASONS.error, conflicts };
+    return { ok: false, reason: REASONS[status.phase] || REASONS.error, conflicts: [...conflicts] };
   });
 
   const ensureFresh = async () => {
