@@ -7,7 +7,7 @@ import {
   listParentReportsForChild, listCoursePlanEntriesForReport, listCourseOccurrencesForEntry,
   listDevelopmentRecordEntriesForReport, listBehaviorObservationsForReport, listHighlightEntriesForReport,
 } from '../../src/storage/parentReportDb.js';
-import { listMonthlyCoursePlans, listPlanSlotsForPlan, listPlanSlotItems } from '../../src/storage/monthlyPlanDb.js';
+import { listMonthlyCoursePlans, listPlanSlotsForPlan, listPlanSlotItems, listChildItemOverridesForPlan } from '../../src/storage/monthlyPlanDb.js';
 import { loadIndicatorProgress } from '../../src/domain/indicatorProgress.js';
 import { INDICATORS, TIERS } from '../../src/data/indicators.js';
 import { runRequest } from '../../src/storage/dbCore.js';
@@ -99,14 +99,27 @@ export const readTools = [
   read('get_parent_report', '讀取一份適性紀錄（家長版）：課程計畫、適性發展紀錄、行為觀察、點滴分享（只有文字與照片張數，沒有照片）。寫敘述前先讀它。', { uid: uidArg },
     async ({ uid }) => parentReportView(await need('parentReports', uid, '適性紀錄')) ),
 
-  read('get_monthly_plan', '讀取一份月計畫：每週每天的活動項目，以及各項目屬於哪位幼兒。', { uid: uidArg },
+  read('get_monthly_plan', '讀取一份月計畫：每週每天的活動項目、各項目屬於哪位幼兒，以及未達成／請假標記。', { uid: uidArg },
     async ({ uid }) => {
       const plan = await need('monthlyCoursePlans', uid, '月計畫');
+      const marks = await listChildItemOverridesForPlan(plan.id);
       const slots = [];
       for (const s of await listPlanSlotsForPlan(plan.id)) {
         const items = [];
+        const view = async (i, childId, itemUid) => {
+          const m = marks.find(o => o.itemId === i.id && o.childId === childId);
+          items.push({
+            uid: itemUid, indicatorCode: i.indicatorCode, activityName: i.activityName, indicatorText: i.indicatorText,
+            childUid: await uidOf('children', childId), notAchieved: !!m?.notAchieved, replaced: !!m?.replaced, replacementText: m?.replacementText ?? '',
+          });
+        };
         for (const i of await listPlanSlotItems(s.id)) {
-          items.push({ uid: i.uid, indicatorCode: i.indicatorCode, activityName: i.activityName, indicatorText: i.indicatorText, childUid: i.childId === undefined ? null : await uidOf('children', i.childId) });
+          if (i.childId !== undefined) { await view(i, i.childId, i.uid); continue; }
+          // Old tier-shared item: shown as the per-child copies the next write will make (a read never writes).
+          for (const childId of plan.childIds.filter(id => plan.childTiers[id] === s.tier)) {
+            const childUid = await uidOf('children', childId);
+            await view(i, childId, `${i.uid}~${childUid}`);
+          }
         }
         slots.push({ uid: s.uid, tier: s.tier, weekIndex: s.weekIndex, weekday: s.weekday, items });
       }
