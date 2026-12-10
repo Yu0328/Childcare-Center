@@ -6,20 +6,20 @@ import { findExistingChild } from '../../src/domain/findExistingChild.js';
 import { suggestTier, todayIsoDate } from '../../src/domain/ageTier.js';
 import { normalizeIndicatorCode, TIERS } from '../../src/data/indicators.js';
 
-const need = async (store, uid, what) => {
+export const need = async (store, uid, what) => {
   const row = await findByUid(store, uid);
   if (!row) throw new Error(`找不到${what} ${uid}`);
   return row;
 };
-const tierArg = z.enum(TIERS.map(t => t.code)).describe('年齡層（Ⅰ–Ⅵ）');
-const periodArg = z.object({ year: z.number().int().describe('民國年'), month: z.number().int().min(1).max(12) }).describe('紀錄月份');
-const toPeriod = ({ year, month }) => `${year}年${String(month).padStart(2, '0')}月`;
+export const tierArg = z.enum(TIERS.map(t => t.code)).describe('年齡層（Ⅰ–Ⅵ）');
+export const periodArg = z.object({ year: z.number().int().describe('民國年'), month: z.number().int().min(1).max(12) }).describe('紀錄月份');
+export const toPeriod = ({ year, month }) => `${year}年${String(month).padStart(2, '0')}月`;
 const statusArg = z.enum(['developed', 'developing', 'absent', 'courseChanged']).describe('developed 已達成○／developing 未達成△／absent 請假／courseChanged 更換課程');
-const dateArg = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).describe('日期 YYYY-MM-DD');
-const uidArg = z.string().describe('紀錄的 uid');
-const defined = o => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined));
+export const dateArg = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).describe('日期 YYYY-MM-DD');
+export const uidArg = z.string().describe('紀錄的 uid');
+export const defined = o => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined));
 
-const write = (name, description, input, run) => ({ name, description, input, kind: 'write', run });
+export const write = (name, description, input, run) => ({ name, description, input, kind: 'write', run });
 
 export const formTools = [
   write('add_child', '新增幼兒。同姓名與生日已存在時不會重複新增，直接回傳既有的並標示 alreadyExisted。',
