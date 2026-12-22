@@ -315,23 +315,24 @@ export function createDriveClient({
   }
 
   // Rewrites the pack when it is a day old and no longer what the folder holds. `contentOf(uid)` gives
-  // { hash, payload } of a record on this device; the pack is only written when it has every one.
+  // { hash, payload } of a record on this device; the pack is only written when it has every one. When it
+  // can't be rewritten it is thrown away instead: it may hold a deleted child's records.
   async function writePack(folderId, contentOf, cloudNow) {
-    if (!canPack() || listing?.folderId !== folderId || !listing.token) return;
+    if (listing?.folderId !== folderId || !listing.token) return;
     if (Date.now() - packCheckedAt < FULL_LISTING_EVERY_MS) return;
     const { token, files } = listing;
     const { records, photos, pack } = readListing(files);
-    if (records.size < PACK_MIN_RECORDS || (pack && Date.parse(cloudNow) - Date.parse(pack.at) < PACK_EVERY_MS)) return;
+    const writable = canPack() && records.size >= PACK_MIN_RECORDS;
+    if (pack ? Date.parse(cloudNow) - Date.parse(pack.at) < PACK_EVERY_MS : !writable) return;
     packCheckedAt = Date.now();
-    const rows = [];
-    for (const [uid, { store, hash, fileId }] of records) {
-      const local = contentOf(uid);
-      if (local?.hash !== hash) return;
-      rows.push([fileId, uid, store, hash, local.payload]);
-    }
-    const photoRows = [...photos].map(([photoUid, { fileId }]) => [fileId, photoUid]);
-    const digest = await hashPayload([...rows.map(row => row[3]), ...photos.keys()].sort());
+    const digest = await hashPayload([...[...records.values()].map(({ hash }) => hash), ...photos.keys()].sort());
     if (pack?.digest === digest) return;
+    const trashPacks = async keepId => {
+      for (const [fileId, props] of [...files]) if (props.cformPack && fileId !== keepId) await trashFile(fileId);
+    };
+    if (!writable || [...records].some(([uid, { hash }]) => contentOf(uid)?.hash !== hash)) return trashPacks();
+    const rows = [...records].map(([uid, { store, hash, fileId }]) => [fileId, uid, store, hash, contentOf(uid).payload]);
+    const photoRows = [...photos].map(([photoUid, { fileId }]) => [fileId, photoUid]);
     const body = await encodePack({ token, records: rows, photos: photoRows });
     const appProperties = { cformPack: digest, cformPackAt: new Date(cloudNow).toISOString() };
     const id = await multipartUpload({
@@ -340,7 +341,7 @@ export function createDriveClient({
     });
     rememberUpload(folderId, id, appProperties);
     // Two devices may each have made one.
-    for (const [fileId, props] of [...files]) if (props.cformPack && fileId !== id) await trashFile(fileId);
+    await trashPacks(id);
   }
 
   // The kept listing, to carry over to the next page opening — and taking it up again there.

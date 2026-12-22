@@ -159,6 +159,20 @@ describe('打包檔', () => {
     expect(packs()[0].content).toBe(latest);
   });
 
+  it.each([
+    ['刪到剩不多筆', 30, () => {}],
+    ['只剩不支援壓縮的瀏覽器在同步', 1, () => vi.stubGlobal('CompressionStream', undefined)],
+  ])('%s，不會重做：過了一天就丟掉打包檔，刪掉的資料不會一直留著', async (_, count, change) => {
+    const { packs, page } = await seeded();
+    change();
+    for (const child of (await listChildren()).slice(0, count)) await deleteChild(child.id);
+    await page.sync();
+    expect(packs()).toHaveLength(1);
+    vi.setSystemTime(Date.now() + 25 * HOUR);
+    await page.sync();
+    expect(packs()).toHaveLength(0);
+  });
+
   it('打包檔寫失敗不影響同步結果', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     const w = world();
