@@ -1,9 +1,9 @@
 import { newUid, runRequest, putRecord } from '../storage/dbCore.js';
 import {
   readSyncState, writeSyncState, deleteSyncState, bindSyncStateToFolder,
-  listTombstones, deleteTombstone, purgeExpiredTombstones,
+  listTombstones, deleteTombstone, purgeExpiredTombstones, takeListingMark, writeListingMark,
 } from '../storage/syncStateDb.js';
-import { readLocalSnapshot, applyRemoteRecord, deleteLocalByUid, adoptUid } from './localSnapshot.js';
+import { readLocalSnapshot, applyRemoteRecord, addRemoteRecords, deleteLocalByUid, adoptUid } from './localSnapshot.js';
 import { SYNC_STORES, storeSpec, canonicalJson, hashPayload, PHOTO_STORE } from './syncStores.js';
 import { planSync } from './diff.js';
 import { mergeFields } from './fieldMerge.js';
@@ -12,6 +12,7 @@ import {
   mapWithConcurrency, MAX_CONCURRENCY, FIRST_SYNC_CONCURRENCY, AuthExpiredError, DriveFormatError,
 } from './driveClient.js';
 import { syncPhotos, planPhotos } from './photoSync.js';
+import { diffListing, rebuildListing } from './syncPack.js';
 
 const STORE_ORDER = new Map(SYNC_STORES.map((spec, index) => [spec.store, index]));
 
@@ -21,6 +22,8 @@ function byDependencyOrder(a, b) {
 
 // Downloads are saved a batch at a time, so a first sync cut short continues where it stopped.
 const DOWNLOAD_BATCH = 200;
+// Fewer records than this are quicker to download one by one than out of the whole pack.
+const PACK_WORTH = 50;
 
 // Batches in dependency order. The 月計畫 stores (the last ones) stay together: opening a plan that is
 // only half here would add default activities and split shared items the cloud already has.
@@ -75,6 +78,7 @@ export function createSyncEngine({
     conflictsWaiting: 0, deletesWaiting: 0, error: null,
   };
   let running = null;
+  let resumed = false;
   let debounceTimer = null;
 
   function setStatus(changes) {
@@ -109,6 +113,13 @@ export function createSyncEngine({
   async function runOnce() {
     setStatus({ phase: 'syncing', error: null });
 
+    const mark = takeListingMark();
+    if (mark && !resumed && drive.resume) {
+      const known = await readSyncState();
+      if (known.size > 0) drive.resume({ ...mark, files: rebuildListing(known, mark) });
+    }
+    resumed = true;
+
     const folderId = await drive.ensureFolder();
     await bindSyncStateToFolder(folderId);
     await purgeExpiredTombstones(Date.now());
@@ -120,16 +131,32 @@ export function createSyncEngine({
     // handful of changed records, where the extra rate-limit exposure of the higher value buys
     // nothing, so it's used only for this one pass and not carried into any later sync.
     const concurrency = state.size === 0 ? FIRST_SYNC_CONCURRENCY : MAX_CONCURRENCY;
-    const { records: cloudRecords, photos: cloudPhotos, cloudNow, partial } = await drive.listCloud(folderId);
+    const {
+      records: cloudRecords, photos: cloudPhotos, cloudNow, partial, pack, packContent,
+    } = await drive.listCloud(folderId, { fresh: state.size === 0 && snapshot.records.size === 0 });
+
+    // A record's content: out of the pack when it is certainly the listed version, else its own file.
+    let packed = null;
+    const openPack = async count => {
+      if (packed || count < PACK_WORTH || !(packContent || pack)) return;
+      const content = packContent ?? await drive.readPack(pack.fileId).catch(() => null);
+      packed = new Map((content?.records ?? []).map(([, uid, , hash, payload]) => [uid, { hash, payload }]));
+    };
+    const fetchPayload = async (uid, { hash, fileId }) => {
+      const row = packed?.get(uid);
+      if (row?.payload && row.hash === hash && await hashPayload(row.payload) === hash) return row.payload;
+      return drive.downloadRecord(fileId);
+    };
 
     // First sign-in on this device: no base for anything, so uids invented independently on each
     // side have to be matched up by natural key first or the sync duplicates the whole dataset.
     const recordState = new Map([...state].filter(([, row]) => row.store !== 'photo'));
     if (recordState.size === 0 && snapshot.records.size > 0 && cloudRecords.size > 0) {
       const cloudPayloads = new Map();
+      await openPack(cloudRecords.size);
       await mapWithConcurrency([...cloudRecords], concurrency, async ([uid, cloudEntry]) => {
         cloudPayloads.set(uid, {
-          store: cloudEntry.store, payload: await drive.downloadRecord(cloudEntry.fileId),
+          store: cloudEntry.store, payload: await fetchPayload(uid, cloudEntry),
         });
       });
 
@@ -228,15 +255,19 @@ export function createSyncEngine({
 
     // --- downloads (cloud-only or cloud-newer) ---
     const downloadTargets = plan.downloads.map(uid => ({ uid, ...cloudRecords.get(uid) }));
+    await openPack(downloadTargets.length);
     const fetched = [];
     for (const batch of downloadBatches(downloadTargets)) {
       const results = await mapWithConcurrency(batch, concurrency, async target => ({
-        ...target, payload: await drive.downloadRecord(target.fileId),
+        ...target, payload: await fetchPayload(target.uid, target),
       }));
       fetched.push(...results);
       // Parents come first, so a record that defers here is waiting for one that isn't coming this
       // time (its download failed, or it was just edited here); the next sync retries it.
-      for (const { value: item } of results.filter(result => result.ok)) {
+      const items = results.filter(result => result.ok).map(result => result.value);
+      const isHere = new Map(items.map(item => [item, snapshot.records.has(item.uid)]));
+      await addRemoteRecords(items.filter(item => !isHere.get(item)), snapshot, cloudNow);
+      for (const item of items.filter(each => isHere.get(each))) {
         const outcome = await applyRemoteRecord(
           { store: item.store, uid: item.uid, payload: item.payload }, snapshot
         );
@@ -389,7 +420,7 @@ export function createSyncEngine({
       if (!result.ok) console.error('sync record failed', result.item.store, result.item.uid, result.error);
     }
 
-    return setStatus({
+    const done = setStatus({
       phase: 'done',
       textSyncedAt: textFailed ? status.textSyncedAt : cloudNow,
       photoSyncedAt: photoResult.failed > 0 ? status.photoSyncedAt : cloudNow,
@@ -399,6 +430,21 @@ export function createSyncEngine({
       deletesWaiting,
       error: textFailed ? 'NETWORK' : null,
     });
+
+    // --- shortcuts for the next page opening and the next new device; the sync itself is over ---
+    try {
+      await drive.writePack?.(folderId, uid => snapshot.records.get(uid), cloudNow);
+      const kept = drive.checkpoint?.();
+      if (kept) {
+        const { files, ...rest } = kept;
+        const photosMoved = photoResult.uploaded + photoResult.downloaded + photoResult.trashed > 0;
+        const difference = diffListing(files, photosMoved ? await readSyncState() : state);
+        if (difference) writeListingMark({ ...rest, ...difference });
+      }
+    } catch (err) {
+      console.warn('sync shortcuts not written', err);
+    }
+    return done;
   }
 
   async function runSync() {

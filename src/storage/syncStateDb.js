@@ -55,7 +55,27 @@ export function syncFolderKey(dbName = activeDbName()) {
   return dbName === CENTER.dbName ? SYNC_FOLDER_KEY : `${SYNC_FOLDER_KEY}:${dbName}`;
 }
 export function readSyncFolderId(dbName) { return localStorage.getItem(syncFolderKey(dbName)); }
-export function clearSyncFolderId(dbName) { localStorage.removeItem(syncFolderKey(dbName)); }
+export function clearSyncFolderId(dbName) {
+  localStorage.removeItem(syncFolderKey(dbName));
+  localStorage.removeItem(listingMarkKey(dbName));
+}
+
+// What the next page opening needs to ask Drive only for changes (see syncPack.js's diffListing).
+// Taken, not read: a sync that doesn't reach its end leaves none, so a mark never describes a
+// half-finished state.
+const listingMarkKey = dbName => `${syncFolderKey(dbName)}:listing`;
+export function takeListingMark() {
+  try {
+    const mark = JSON.parse(localStorage.getItem(listingMarkKey()));
+    localStorage.removeItem(listingMarkKey());
+    return mark;
+  } catch {
+    return null;
+  }
+}
+export function writeListingMark(mark) {
+  try { localStorage.setItem(listingMarkKey(), JSON.stringify(mark)); } catch { /* storage full: list in full next time */ }
+}
 
 // A different folder than last time — another Google account signed in on this device, or the
 // folder was deleted from Drive and recreated — makes every stored base meaningless. Keeping them

@@ -1,4 +1,7 @@
 import { CENTER } from '../centers.js';
+import { PACK_NAME, canPack, encodePack, decodePack, recordProps, photoProps } from './syncPack.js';
+import { hashPayload } from './syncStores.js';
+
 // A plain, visible folder in My Drive rather than appDataFolder: the design asks for a folder the
 // teacher can open in the Drive web UI and copy for herself. The drive.file scope still limits
 // this app to files it created, so nothing else in her Drive is reachable.
@@ -28,6 +31,10 @@ const RATE_LIMIT_WAITS_MS = [2000, 4000, 8000, 16000, 32000];
 // Between full listings only the changes are asked for; this bounds how long a change Google never
 // reported could go unnoticed.
 const FULL_LISTING_EVERY_MS = 60 * 60 * 1000;
+// The same bound across page openings.
+const RESUME_WITHIN_MS = 24 * 60 * 60 * 1000;
+const PACK_EVERY_MS = 24 * 60 * 60 * 1000;
+const PACK_MIN_RECORDS = 300;
 
 // Thrown when the cloud folder is not shaped the way this app left it (manifest deleted, or a
 // formatVersion from a newer build). Everything stops: guessing whether the remaining files are
@@ -61,9 +68,10 @@ export function createDriveClient({
   auth, fetchImpl = (...args) => fetch(...args), wait = ms => new Promise(resolve => setTimeout(resolve, ms)),
 }) {
   // The last full listing, kept up to date by Drive's change feed and by this client's own writes:
-  // { account, folderId, manifestId, files: Map(fileId -> appProperties), token, listedAt, polledAt }.
-  // In memory only, so every opening of the page starts from a full listing.
+  // { account, folderId, manifestId, files: Map(fileId -> appProperties), token, listedAt, expiresAt, polledAt }.
   let listing = null;
+  let knownManifestId = null;
+  let packCheckedAt = 0;
   const forgetListing = () => { listing = null; };
 
   async function request(url, options = {}) {
@@ -168,7 +176,7 @@ export function createDriveClient({
   // Brings the kept listing up to date. False when there is none to trust, and the folder has to be
   // looked up and listed in full.
   async function pollChanges() {
-    if (!listing || listing.account !== auth.account?.() || Date.now() - listing.listedAt >= FULL_LISTING_EVERY_MS) {
+    if (!listing || listing.account !== auth.account?.() || Date.now() >= listing.expiresAt) {
       forgetListing();
       return false;
     }
@@ -252,26 +260,104 @@ export function createDriveClient({
     }
     const manifest = await (await request(`${FILES_URL}/${manifests[0].id}?alt=media`)).json();
     if (!manifest || manifest.formatVersion !== FORMAT_VERSION) throw new DriveFormatError('MANIFEST_VERSION');
+    knownManifestId = manifests[0].id;
     return folderId;
   }
 
   function readListing(files) {
     const records = new Map();
     const photos = new Map();
+    let pack = null;
     for (const [fileId, props] of files) {
-      if (props.cformPhotoUid) {
+      if (props.cformPack) {
+        if (!pack || props.cformPackAt > pack.at) pack = { fileId, digest: props.cformPack, at: props.cformPackAt };
+      } else if (props.cformPhotoUid) {
         photos.set(props.cformPhotoUid, { fileId });
       } else if (props.cformUid) {
         records.set(props.cformUid, { store: props.cformStore, hash: props.cformHash, fileId });
       }
       // Anything else (the manifest, or a file the teacher dropped in herself) is ignored.
     }
-    return { records, photos };
+    return { records, photos, pack };
+  }
+
+  async function readPack(fileId) {
+    if (!canPack()) return null;
+    return decodePack(await (await request(`${FILES_URL}/${fileId}?alt=media`)).arrayBuffer());
+  }
+
+  // A brand-new device's listing: the one written into the pack, plus everything that changed since.
+  async function openFromPack(folderId) {
+    if (!canPack() || !knownManifestId) return null;
+    const [file] = await listQuery(
+      `name='${PACK_NAME}' and '${folderId}' in parents and trashed=false`, { orderBy: 'modifiedTime desc' }
+    );
+    const pack = file && await readPack(file.id);
+    if (!pack?.token) return null;
+    const files = new Map([
+      ...pack.records.map(([fileId, uid, store, hash]) => [fileId, recordProps(uid, store, hash)]),
+      ...pack.photos.map(([fileId, photoUid]) => [fileId, photoProps(photoUid)]),
+    ]);
+    listing = {
+      account: auth.account?.(), folderId, manifestId: knownManifestId, files, token: pack.token,
+      listedAt: 0, expiresAt: Infinity, polledAt: null,
+    };
+    try {
+      if (!await pollChanges()) return null;
+    } catch (error) {
+      forgetListing();
+      throw error;
+    }
+    const cloudNow = listing.polledAt;
+    listing.polledAt = null;
+    listing.expiresAt = 0; // good for this one sync; the next one lists in full
+    return { ...readListing(files), cloudNow, partial: true, packContent: pack };
+  }
+
+  // Rewrites the pack when it is a day old and no longer what the folder holds. `contentOf(uid)` gives
+  // { hash, payload } of a record on this device; the pack is only written when it has every one.
+  async function writePack(folderId, contentOf, cloudNow) {
+    if (!canPack() || listing?.folderId !== folderId || !listing.token) return;
+    if (Date.now() - packCheckedAt < FULL_LISTING_EVERY_MS) return;
+    const { token, files } = listing;
+    const { records, photos, pack } = readListing(files);
+    if (records.size < PACK_MIN_RECORDS || (pack && Date.parse(cloudNow) - Date.parse(pack.at) < PACK_EVERY_MS)) return;
+    packCheckedAt = Date.now();
+    const rows = [];
+    for (const [uid, { store, hash, fileId }] of records) {
+      const local = contentOf(uid);
+      if (local?.hash !== hash) return;
+      rows.push([fileId, uid, store, hash, local.payload]);
+    }
+    const photoRows = [...photos].map(([photoUid, { fileId }]) => [fileId, photoUid]);
+    const digest = await hashPayload([...rows.map(row => row[3]), ...photos.keys()].sort());
+    if (pack?.digest === digest) return;
+    const body = await encodePack({ token, records: rows, photos: photoRows });
+    const appProperties = { cformPack: digest, cformPackAt: new Date(cloudNow).toISOString() };
+    const id = await multipartUpload({
+      metadata: pack ? { appProperties } : { name: PACK_NAME, parents: [folderId], appProperties },
+      body, contentType: 'application/gzip', fileId: pack?.fileId,
+    });
+    rememberUpload(folderId, id, appProperties);
+    // Two devices may each have made one.
+    for (const [fileId, props] of [...files]) if (props.cformPack && fileId !== id) await trashFile(fileId);
+  }
+
+  // The kept listing, to carry over to the next page opening — and taking it up again there.
+  function checkpoint() {
+    if (!listing) return null;
+    const { account, folderId, manifestId, token, listedAt, files } = listing;
+    return { account, folderId, manifestId, token, listedAt, files };
+  }
+  function resume(saved) {
+    const expiresAt = Math.min(saved.listedAt + RESUME_WITHIN_MS, Date.now() + FULL_LISTING_EVERY_MS);
+    listing = { ...saved, expiresAt, polledAt: null };
   }
 
   // `partial`: built from the change feed, not a full listing. A file missing from it must be
   // confirmed (forgetListing, then list again) before anything here is deleted.
-  async function listCloud(folderId) {
+  // `fresh`: this device holds nothing yet, so the pack's listing will do (with `packContent`).
+  async function listCloud(folderId, { fresh = false } = {}) {
     if (listing?.polledAt && listing.folderId === folderId) {
       const cloudNow = listing.polledAt;
       listing.polledAt = null; // good for the one sync whose ensureFolder just asked
@@ -279,6 +365,8 @@ export function createDriveClient({
     }
 
     forgetListing();
+    const opened = fresh && await openFromPack(folderId);
+    if (opened) return opened;
     const account = auth.account?.();
     // Asked before listing, so a change made while the pages are read is seen again, not missed.
     const token = await request(`${CHANGES_URL}/startPageToken?fields=startPageToken`)
@@ -309,7 +397,10 @@ export function createDriveClient({
     } while (pageToken);
 
     if (token && manifestId) {
-      listing = { account, folderId, manifestId, files, token, listedAt: Date.now(), polledAt: null };
+      const listedAt = Date.now();
+      listing = {
+        account, folderId, manifestId, files, token, listedAt, expiresAt: listedAt + FULL_LISTING_EVERY_MS, polledAt: null,
+      };
     }
     return { ...readListing(files), cloudNow: cloudNow || new Date().toISOString(), partial: false };
   }
@@ -323,13 +414,8 @@ export function createDriveClient({
   // The content hash rides along in appProperties so one files.list answers "what changed" for
   // the entire dataset without downloading a single record.
   async function uploadRecord(folderId, { uid, store, hash, payload, fileId }) {
-    const metadata = fileId
-      ? { appProperties: { cformUid: uid, cformStore: store, cformHash: hash } }
-      : {
-          name: `rec-${uid}.json`,
-          parents: [folderId],
-          appProperties: { cformUid: uid, cformStore: store, cformHash: hash },
-        };
+    const appProperties = recordProps(uid, store, hash);
+    const metadata = fileId ? { appProperties } : { name: `rec-${uid}.json`, parents: [folderId], appProperties };
     const id = await multipartUpload({
       metadata, body: JSON.stringify(payload), contentType: 'application/json', fileId,
     });
@@ -343,8 +429,8 @@ export function createDriveClient({
 
   async function uploadPhoto(folderId, { photoUid, blob, fileId }) {
     const metadata = fileId
-      ? { appProperties: { cformPhotoUid: photoUid } }
-      : { name: `photo-${photoUid}.jpg`, parents: [folderId], appProperties: { cformPhotoUid: photoUid } };
+      ? { appProperties: photoProps(photoUid) }
+      : { name: `photo-${photoUid}.jpg`, parents: [folderId], appProperties: photoProps(photoUid) };
     const id = await multipartUpload({
       metadata, body: blob, contentType: blob.type || 'image/jpeg', fileId,
     });
@@ -377,5 +463,7 @@ export function createDriveClient({
     }
   }
 
-  return { ownsFolder, ensureFolder, listCloud, forgetListing, uploadRecord, downloadRecord, uploadPhoto, downloadPhoto, trashFile };
+  return {
+    ownsFolder, ensureFolder, listCloud, forgetListing, checkpoint, resume, readPack, writePack, uploadRecord, downloadRecord, uploadPhoto, downloadPhoto, trashFile,
+  };
 }

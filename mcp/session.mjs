@@ -16,11 +16,14 @@ export function createSession({ drive, now = Date.now, onAuthExpired = () => {} 
   // Set once, by the first successful sync of this process (the slow full download after idling).
   let startupNotice = null;
 
-  // The engine sees no cloud photos, so it never downloads, uploads or trashes any.
+  // The engine sees no cloud photos, so it never downloads, uploads or trashes any. Without them it
+  // must not write the pack either, and nothing here outlives the process to resume from.
   const wrapped = {
     ...drive,
-    async listCloud(folderId) {
-      const cloud = await drive.listCloud(folderId);
+    writePack: undefined,
+    checkpoint: undefined,
+    async listCloud(folderId, options) {
+      const cloud = await drive.listCloud(folderId, options);
       photoFileIds.clear();
       for (const [uid, p] of cloud.photos) photoFileIds.set(uid, p.fileId);
       return { ...cloud, photos: new Map() };

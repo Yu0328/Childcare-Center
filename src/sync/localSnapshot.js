@@ -1,4 +1,4 @@
-import { runRequest, newUid, withStoredPhotos, withReadablePhotos, readWriteMarks, activeDbName } from '../storage/dbCore.js';
+import { runRequest, addSyncedRows, newUid, withStoredPhotos, withReadablePhotos, readWriteMarks, activeDbName } from '../storage/dbCore.js';
 import { SYNC_STORES, serializeRecord, deserializeRecord, hashPayload, startHashGeneration, PHOTO_STORE } from './syncStores.js';
 
 // Stores whose list views sort by createdAt (added after these stores already existed) rather
@@ -160,6 +160,29 @@ export async function applyRemoteRecord({ store, uid, payload }, snapshot) {
     record: { ...record, id: finalId },
   });
   return 'written';
+}
+
+// The same for records this device doesn't have at all, a whole batch at once. `items` are in
+// dependency order; one whose parent isn't here is left out, for the next sync.
+export async function addRemoteRecords(items, snapshot, syncedAt) {
+  const idOf = (refStore, refUid) => snapshot.idByUid.get(refKey(refStore, refUid));
+  for (const { store } of SYNC_STORES) {
+    const rows = [];
+    for (const { uid, payload, fileId } of items.filter(item => item.store === store)) {
+      const record = deserializeRecord(store, payload, idOf);
+      if (record === null) continue;
+      record.uid = uid;
+      rows.push({ record, state: { uid, store, hash: await hashPayload(payload), base: payload, fileId, syncedAt } });
+    }
+    if (rows.length === 0) continue;
+    const ids = await addSyncedRows(store, rows);
+    rows.forEach(({ record, state: { uid, hash, base } }, index) => {
+      const id = ids[index];
+      snapshot.uidById.set(refKey(store, id), uid);
+      snapshot.idByUid.set(refKey(store, uid), id);
+      snapshot.records.set(uid, { store, id, payload: base, hash, record: { ...record, id } });
+    });
+  }
 }
 
 // No tombstone: this delete is us carrying out a delete another device already recorded, and a

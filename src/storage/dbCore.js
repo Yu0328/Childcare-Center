@@ -158,6 +158,29 @@ export function runRequest(storeName, mode, fn) {
   );
 }
 
+// Many new records from the cloud with their sync state, all or nothing, in one transaction: opening
+// the database twice per record was most of a first sync's local time. Returns the new local ids.
+export async function addSyncedRows(storeName, rows) {
+  const db = await openDatabase();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction([storeName, 'syncState'], 'readwrite');
+    const ids = [];
+    rows.forEach(({ record, state }, index) => {
+      tx.objectStore(storeName).add(record).onsuccess = event => { ids[index] = event.target.result; };
+      tx.objectStore('syncState').put(state);
+    });
+    tx.oncomplete = () => {
+      db.close();
+      markWritten(db.name, storeName);
+      resolve(ids);
+    };
+    tx.onabort = () => {
+      db.close();
+      reject(tx.error);
+    };
+  });
+}
+
 // crypto.randomUUID only landed in Safari 15.4 and this project's esbuild target is safari15,
 // so fall back to getRandomValues rather than crashing the whole app on an older iPad.
 export function newUid() {
