@@ -67,8 +67,42 @@ describe('build-web', () => {
     expect(cache.put).toHaveBeenCalledTimes(have ? 1 : 0);
   });
 
+  it.each(CENTERS.map(c => c.id))('%s：先用自己快取裡的版本，不等網路；沒有才上網抓；錯誤頁不存', async id => {
+    const handlers = {};
+    const put = vi.fn();
+    const fetched = vi.fn(async () => ({ ok: networkOk, clone: () => 'copy' }));
+    let networkOk = false;
+    let own = { from: 'own' };
+    new Function('self', 'caches', 'fetch', readFileSync(`site/${id}/sw.js`, 'utf-8'))(
+      { addEventListener: (type, fn) => { handlers[type] = fn; }, location: new URL('https://x.test/app/sw.js') },
+      // The old URL's cache also holds a yuying/index.html, never refreshed: matching every cache would serve it.
+      { match: async () => ({ from: 'some other cache' }), open: async () => ({ put, match: async () => own }) },
+      fetched,
+    );
+    const request = { method: 'GET', url: 'https://x.test/app/index.html' };
+    const respond = () => new Promise(resolve => handlers.fetch({ request, respondWith: resolve }));
+
+    expect(await respond()).toEqual({ from: 'own' });
+    expect(fetched).not.toHaveBeenCalled();
+    own = undefined;
+    expect((await respond()).ok).toBe(false);
+    expect(put).not.toHaveBeenCalled();
+    networkOk = true;
+    expect((await respond()).ok).toBe(true);
+    await vi.waitFor(() => expect(put).toHaveBeenCalledTimes(1));
+  });
+
+  it('更新時不重抓只有安裝才用到的大圖示', () => {
+    for (const c of CENTERS) {
+      const sw = readFileSync(`site/${c.id}/sw.js`, 'utf-8');
+      expect(sw).toContain('icons/icon-192.png');
+      expect(sw).not.toContain('icon-512');
+      expect(sw).not.toContain('apple-touch-icon');
+    }
+  });
+
   // Runs the built worker's own fetch handler with a faked network and cache.
-  it.each([...CENTERS.map(c => `site/${c.id}/sw.js`), 'site/sw.js'])('%s：伺服器回錯誤頁時改用快取，錯誤頁不存進快取', async path => {
+  it.each(['site/sw.js'])('%s：伺服器回錯誤頁時改用快取，錯誤頁不存進快取', async path => {
     const handlers = {};
     const put = vi.fn();
     let networkOk = false;

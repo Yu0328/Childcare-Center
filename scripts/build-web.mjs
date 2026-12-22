@@ -135,7 +135,8 @@ const manifest = {
 };
 
 const serviceWorker = `const CACHE_NAME = '${cacheName}';
-const ASSETS = ['./', './index.html', './manifest.json', './icons/icon-192.png', './icons/icon-512.png', './icons/apple-touch-icon.png'];
+// Not the two bigger icons: only installing to the home screen uses them, and every update would fetch them again.
+const ASSETS = ['./', './index.html', './manifest.json', './icons/icon-192.png'];
 // Named by its content, so a copy from any earlier version is the right one.
 const WORD = './${wordFile}';
 
@@ -175,17 +176,17 @@ self.addEventListener('fetch', event => {
     return;
   }
 
-  event.respondWith(
-    fetch(event.request)
-      .then(response => {
-        // An error page (a 404 mid-deploy) must not replace the good copy, nor be shown while one exists.
-        if (!response.ok) return caches.match(event.request).then(cached => cached || response);
-        const copy = response.clone();
-        caches.open(CACHE_NAME).then(cache => cache.put(event.request, copy));
-        return response;
-      })
-      .catch(() => caches.match(event.request))
-  );
+  // This version's own copy first, so opening never waits for a slow network; a newer version comes in
+  // as a new worker (src/pwa/updatePrompt.js). Never caches.match() across all caches: the old URL's
+  // cache holds a yuying/index.html too, and nothing refreshes that one.
+  event.respondWith(caches.open(CACHE_NAME).then(async cache => {
+    const cached = await cache.match(event.request);
+    if (cached) return cached;
+    const response = await fetch(event.request);
+    // An error page (a 404 mid-deploy) must not be kept.
+    if (response.ok) cache.put(event.request, response.clone());
+    return response;
+  }));
 });
 `;
 

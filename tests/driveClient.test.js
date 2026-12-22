@@ -241,15 +241,29 @@ describe('uploadRecord / downloadRecord / trashFile', () => {
 
   // Too many requests at once (a first sync's burst) is also a 403; it clears on its own, so it must
   // not send the teacher to sign in again.
-  it('403 是請求太多就當成一般失敗，稍後自動重試', async () => {
+  it.each([[403, 'userRateLimitExceeded'], [429, 'rateLimitExceeded']])('%i 是請求太多：等一下自動再試，成功就當沒事', async (status, reason) => {
+    let refusals = 2;
+    const fetchImpl = async () => (refusals-- > 0
+      ? new Response(JSON.stringify({ error: { errors: [{ reason }] } }), { status })
+      : new Response('{"uid":"u1"}'));
+    const waits = [];
+    const drive = createDriveClient({ auth, fetchImpl, wait: async ms => { waits.push(ms); } });
+    expect(await drive.downloadRecord('f1')).toEqual({ uid: 'u1' });
+    expect(waits).toHaveLength(2);
+    expect(waits[1]).toBeGreaterThan(waits[0]);
+  });
+
+  it('一直是請求太多：等超過一分鐘（Google 的配額週期）才放棄，當成一般失敗', async () => {
+    let waited = 0;
     const { fetchImpl } = scriptedFetch([{
       match: 'files/f1?alt=media', status: 403,
       json: { error: { errors: [{ reason: 'userRateLimitExceeded' }] } },
     }]);
-    const drive = createDriveClient({ auth, fetchImpl });
+    const drive = createDriveClient({ auth, fetchImpl, wait: async ms => { waited += ms; } });
     const error = await drive.downloadRecord('f1').catch(err => err);
     expect(error).not.toBeInstanceOf(AuthExpiredError);
     expect(error.message).toBe('DRIVE_403');
+    expect(waited).toBeGreaterThan(60000);
   });
 });
 

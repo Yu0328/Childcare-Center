@@ -19,6 +19,21 @@ function byDependencyOrder(a, b) {
   return STORE_ORDER.get(a.store) - STORE_ORDER.get(b.store);
 }
 
+// Downloads are saved a batch at a time, so a first sync cut short continues where it stopped.
+const DOWNLOAD_BATCH = 200;
+
+// Batches in dependency order. The 月計畫 stores (the last ones) stay together: opening a plan that is
+// only half here would add default activities and split shared items the cloud already has.
+function downloadBatches(targets) {
+  const sorted = [...targets].sort(byDependencyOrder);
+  const firstPlan = sorted.findIndex(({ store }) => STORE_ORDER.get(store) >= STORE_ORDER.get('monthlyCoursePlans'));
+  const cut = firstPlan === -1 ? sorted.length : firstPlan;
+  const batches = [];
+  for (let i = 0; i < cut; i += DOWNLOAD_BATCH) batches.push(sorted.slice(i, Math.min(i + DOWNLOAD_BATCH, cut)));
+  if (cut < sorted.length) batches.push(sorted.slice(cut));
+  return batches;
+}
+
 // Files vanishing from Drive look exactly like deletes made on another device. A few are taken at
 // face value; this many at once (and this share of everything here) may be an accident in the
 // Drive folder, so the teacher is asked first.
@@ -213,23 +228,21 @@ export function createSyncEngine({
 
     // --- downloads (cloud-only or cloud-newer) ---
     const downloadTargets = plan.downloads.map(uid => ({ uid, ...cloudRecords.get(uid) }));
-    const fetched = await mapWithConcurrency(downloadTargets, concurrency, async target => ({
-      ...target, payload: await drive.downloadRecord(target.fileId),
-    }));
-
-    // Applied in dependency order, then retried once, because a record whose parent arrives later
-    // in the same batch defers rather than writing a dangling reference.
-    let pendingApply = fetched.filter(r => r.ok).map(r => r.value).sort(byDependencyOrder);
-    for (let pass = 0; pass < 2 && pendingApply.length > 0; pass += 1) {
-      const deferred = [];
-      for (const item of pendingApply) {
+    const fetched = [];
+    for (const batch of downloadBatches(downloadTargets)) {
+      const results = await mapWithConcurrency(batch, concurrency, async target => ({
+        ...target, payload: await drive.downloadRecord(target.fileId),
+      }));
+      fetched.push(...results);
+      // Parents come first, so a record that defers here is waiting for one that isn't coming this
+      // time (its download failed, or it was just edited here); the next sync retries it.
+      for (const { value: item } of results.filter(result => result.ok)) {
         const outcome = await applyRemoteRecord(
           { store: item.store, uid: item.uid, payload: item.payload }, snapshot
         );
-        if (outcome === 'deferred') deferred.push(item);
-        else await persistBase(item.uid, item.store, item.payload, item.fileId, cloudNow);
+        if (outcome !== 'deferred') await persistBase(item.uid, item.store, item.payload, item.fileId, cloudNow);
       }
-      pendingApply = deferred;
+      if (results.some(result => result.error instanceof AuthExpiredError)) break; // reported below
     }
 
     // --- merges (both sides changed since the last agreed base) ---

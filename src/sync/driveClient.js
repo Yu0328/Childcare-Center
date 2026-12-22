@@ -5,9 +5,9 @@ import { CENTER } from '../centers.js';
 export const FOLDER_NAME = CENTER.driveFolderName;
 export const MANIFEST_NAME = 'sync-manifest.json';
 export const FORMAT_VERSION = 1;
-// Google's per-user Drive API quota has plenty of headroom above this; concurrency is bounded by
-// what a slow/flaky connection can retry cleanly, not by the API. 8 roughly halves a large first
-// sync's wall-clock time versus 5 without meaningfully raising 403/429 risk for this app's scale.
+// An everyday sync stays far below Google's quota. A large first sync does not: a download costs 200
+// of the 325,000 units a user gets per minute, so about 1,600 files a minute whatever the
+// concurrency — request() below waits when Google says so.
 // Kept as the steady-state value: the everyday sync after the first one only has a handful of
 // changed records, so there's little to gain from more parallelism and no reason to carry the
 // extra rate-limit exposure of FIRST_SYNC_CONCURRENCY once the big one-time catch-up is over.
@@ -23,6 +23,8 @@ const CHANGES_URL = 'https://www.googleapis.com/drive/v3/changes';
 const FOLDER_MIME = 'application/vnd.google-apps.folder';
 // A half-dead connection can leave fetch hanging for minutes; sign-in waits behind a 處理中 cover meanwhile.
 const REQUEST_TIMEOUT_MS = 30000;
+// "Too many requests" clears within Google's one-minute quota window; together these outlast it.
+const RATE_LIMIT_WAITS_MS = [2000, 4000, 8000, 16000, 32000];
 // Between full listings only the changes are asked for; this bounds how long a change Google never
 // reported could go unnoticed.
 const FULL_LISTING_EVERY_MS = 60 * 60 * 1000;
@@ -55,7 +57,9 @@ export async function mapWithConcurrency(items, limit, worker) {
   return results;
 }
 
-export function createDriveClient({ auth, fetchImpl = (...args) => fetch(...args) }) {
+export function createDriveClient({
+  auth, fetchImpl = (...args) => fetch(...args), wait = ms => new Promise(resolve => setTimeout(resolve, ms)),
+}) {
   // The last full listing, kept up to date by Drive's change feed and by this client's own writes:
   // { account, folderId, manifestId, files: Map(fileId -> appProperties), token, listedAt, polledAt }.
   // In memory only, so every opening of the page starts from a full listing.
@@ -63,12 +67,20 @@ export function createDriveClient({ auth, fetchImpl = (...args) => fetch(...args
   const forgetListing = () => { listing = null; };
 
   async function request(url, options = {}) {
-    try {
-      return await send(url, options);
-    } catch (error) {
-      // A write that failed here may still have reached Drive; only a full listing can tell.
-      if (options.method) forgetListing();
-      throw error;
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        return await send(url, options);
+      } catch (error) {
+        // send() reports a 403 this way only for a rate limit. Google refused it outright, so even a
+        // write is safe to send again. The random part keeps parallel requests from returning together.
+        if (/^DRIVE_4(03|29)$/.test(error.message) && attempt < RATE_LIMIT_WAITS_MS.length) {
+          await wait(RATE_LIMIT_WAITS_MS[attempt] * (1 + Math.random() / 2));
+          continue;
+        }
+        // A write that failed here may still have reached Drive; only a full listing can tell.
+        if (options.method) forgetListing();
+        throw error;
+      }
     }
   }
 

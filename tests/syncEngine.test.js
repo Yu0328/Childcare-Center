@@ -7,6 +7,7 @@ import { runRequest, putRecord } from '../src/storage/dbCore.js';
 import {
   AuthExpiredError, DriveFormatError, createDriveClient, MAX_CONCURRENCY, FIRST_SYNC_CONCURRENCY,
 } from '../src/sync/driveClient.js';
+import { hashPayload } from '../src/sync/syncStores.js';
 import { createGoogleAuth, writeSyncMode, clearSyncMode } from '../src/sync/googleAuth.js';
 
 const CLOUD_NOW = 'Sat, 13 Sep 2026 06:32:00 GMT';
@@ -443,6 +444,64 @@ describe('runSync', () => {
     engine.scheduleSync();
     expect(engine.isBusy()).toBe(true);
     await vi.waitFor(() => expect(engine.isBusy()).toBe(false), { timeout: 1000 });
+  });
+
+  describe('第一次同步的資料很多', () => {
+    const stamp = '2026-09-12T00:00:00.000Z';
+    const cloudFiles = async rows => Object.fromEntries(await Promise.all(rows.map(async ([uid, store, fields]) => {
+      const payload = { uid, updatedAt: stamp, createdAt: stamp, ...fields };
+      return [`file-${uid}`, { uid, store, hash: await hashPayload(payload), payload }];
+    })));
+    const childRows = Array.from({ length: 450 }, (_, i) => [`c${i}`, 'children', { name: `童${i}`, birthDate: '2024-01-01' }]);
+
+    it('邊下載邊存；中斷後下次只抓剩下的', async () => {
+      const drive = fakeDrive({ records: await cloudFiles(childRows) });
+      const real = drive.downloadRecord;
+      let asked = 0;
+      let savedWhenCut;
+      drive.downloadRecord = async id => {
+        asked += 1;
+        if (asked === 401) savedWhenCut = (await listChildren()).length;
+        if (asked > 400) throw new Error('offline');
+        return real(id);
+      };
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      const engine = createSyncEngine({ drive, resolveConflicts: async () => [] });
+      expect((await engine.runSync()).error).toBe('NETWORK');
+      expect(savedWhenCut).toBe(400);
+      vi.restoreAllMocks();
+
+      asked = 0;
+      drive.downloadRecord = async id => { asked += 1; return real(id); };
+      await engine.runSync();
+      expect(asked).toBe(50);
+      expect(await listChildren()).toHaveLength(450);
+    });
+
+    it('登入失效就不再抓後面的', async () => {
+      const drive = fakeDrive({ records: await cloudFiles(childRows) });
+      let asked = 0;
+      drive.downloadRecord = async () => { asked += 1; throw new AuthExpiredError('AUTH_EXPIRED'); };
+      const status = await createSyncEngine({ drive, resolveConflicts: async () => [] }).runSync();
+      expect(status.phase).toBe('auth');
+      expect(asked).toBeLessThanOrEqual(200);
+    });
+
+    it('月計畫整份到齊才寫入，不會讓老師打開只有一半的月計畫', async () => {
+      const slots = Array.from({ length: 300 }, (_, i) => [`s${i}`, 'planSlots', { planId: 'p', tier: 'Ⅳ', weekIndex: i, weekday: 1 }]);
+      const drive = fakeDrive({ records: await cloudFiles([
+        ...slots, ['p', 'monthlyCoursePlans', { period: '2026-09', childIds: ['c0'], childTiers: { c0: 'Ⅳ' } }], childRows[0],
+      ]) });
+      const real = drive.downloadRecord;
+      const plansSeen = new Set();
+      drive.downloadRecord = async id => {
+        plansSeen.add(await runRequest('monthlyCoursePlans', 'readonly', store => store.count()));
+        return real(id);
+      };
+      await createSyncEngine({ drive, resolveConflicts: async () => [] }).runSync();
+      expect([...plansSeen]).toEqual([0]);
+      expect(await runRequest('planSlots', 'readonly', store => store.count())).toBe(300);
+    });
   });
 
   it('這台裝置的第一次同步用比較高的並行數，一次搬完既有的大量資料', async () => {

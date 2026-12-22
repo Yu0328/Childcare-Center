@@ -1,12 +1,8 @@
 name: MCP image
 
+# By hand only: the MCP server is for testing, and Azure doesn't pick up a new image by itself anyway.
 on:
-  push:
-    branches: [main]
-    paths:
-      - 'mcp/**'
-      - 'src/**'
-      - 'package*.json'
+  workflow_dispatch:
 
 permissions:
   contents: read

@@ -40,7 +40,7 @@ node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))"
 
 ### 4. 讓 Azure 能下載映像檔
 
-映像檔由 GitHub Actions 自動做好，放在 `ghcr.io/yu0328/yuying-mcp`。到 GitHub「Settings → Developer settings → Personal access tokens (classic)」建一個 token，**只勾 `read:packages`**，這就是下面的 `<GHCR_PAT>`。
+映像檔由 GitHub Actions 做好（手動觸發，見「二、更新」），放在 `ghcr.io/yu0328/yuying-mcp`。到 GitHub「Settings → Developer settings → Personal access tokens (classic)」建一個 token，**只勾 `read:packages`**，這就是下面的 `<GHCR_PAT>`。
 
 ### 5. 在 Azure 建立主機
 
@@ -88,7 +88,7 @@ az containerapp show --name yuying-mcp --resource-group yuying-mcp-rg --query pr
 
 ## 二、更新
 
-程式改了、合併到 `main` 並推上 GitHub 後，GitHub Actions（「MCP image」）會自動測試並做好新的映像檔，標籤是那次 commit 的編號（sha）。在 GitHub 的 Actions 頁面確認跑成功，然後：
+程式改了、合併到 `main` 並推上 GitHub 後，到 GitHub 的 Actions 頁面選「MCP image」按「Run workflow」（或執行 `gh workflow run mcp-image.yml`）。它會測試並做好新的映像檔，標籤是那次 commit 的編號（sha）。確認跑成功，然後：
 
 ```bash
 az containerapp update --name yuying-mcp --resource-group yuying-mcp-rg --image ghcr.io/yu0328/yuying-mcp:<sha>
