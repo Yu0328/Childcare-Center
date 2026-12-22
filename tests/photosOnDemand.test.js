@@ -56,7 +56,7 @@ beforeEach(async () => {
 afterEach(() => { setPhotoFetcher(null); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 describe('自動下載只抓近期的照片', () => {
-  it.each([[0, true], [1, true], [2, false], [14, false]])('%i 個月前的適性紀錄：自動下載 = %s', async (ago, downloads) => {
+  it.each([[0, true], [2, true], [3, false], [14, false]])('%i 個月前的適性紀錄：自動下載 = %s', async (ago, downloads) => {
     const { entry } = await seed(rocPeriod(ago), [missing('p1')]);
     const drive = fakeDrive();
     await sync(drive, cloudOf('p1'));

@@ -39,11 +39,11 @@ async function attachDownloadedPhoto(entryId, photoUid, blob) {
   });
 }
 
-// A teacher works on this month's report and finishes last month's; older photos are fetched when
+// This month's and the two before it, so recent reports open without waiting; older photos are fetched when
 // the report is opened (fetchReportPhotos). A year of them is hundreds of megabytes.
 function isRecent(period, now = new Date()) {
   const bounds = periodDateBounds(period);
-  return !bounds || bounds.max >= todayIsoDate(new Date(now.getFullYear(), now.getMonth() - 1, 1));
+  return !bounds || bounds.max >= todayIsoDate(new Date(now.getFullYear(), now.getMonth() - 2, 1));
 }
 
 // The snapshot only says whether a photo has content; its bytes are read here, one upload at a time.
