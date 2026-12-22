@@ -109,6 +109,31 @@ describe('runSync', () => {
     expect(await listChildren()).toEqual([]);
   });
 
+  it('下載途中老師存了同一筆：先留住剛存的，下次同步再跟雲端的修改合併', async () => {
+    const child = await addChild({ name: '原名', birthDate: '2024-01-01' });
+    const drive = fakeDrive();
+    const engine = createSyncEngine({ drive, resolveConflicts: async () => [] });
+    await engine.runSync();
+
+    // 別台裝置改了生日；這台在下載那一刻存了新名字。
+    const [fileId, file] = [...drive.files][0];
+    drive.files.set(fileId, { ...file, hash: 'other-device', payload: { ...file.payload, birthDate: '2024-02-02' } });
+    const download = drive.downloadRecord;
+    drive.downloadRecord = async id => {
+      drive.downloadRecord = download;
+      await new Promise(resolve => setTimeout(resolve, 2)); // 讓 updatedAt 一定不同
+      await putRecord('children', { ...child, name: '剛存的' });
+      return download(id);
+    };
+
+    await engine.runSync();
+    expect((await listChildren())[0].name).toBe('剛存的');
+
+    await engine.runSync();
+    expect((await listChildren())[0]).toMatchObject({ name: '剛存的', birthDate: '2024-02-02' });
+    expect(drive.files.get(fileId).payload).toMatchObject({ name: '剛存的', birthDate: '2024-02-02' });
+  });
+
   it('換成另一個雲端資料夾（換 Google 帳號、或資料夾被整個刪掉重建）時，不會把本機資料當成已刪除', async () => {
     // 同一台裝置先用帳號 A 同步過（每筆都有同步基準），登出後改用帳號 B 登入：B 的雲端是空的新資料夾。
     // 若沿用 A 的同步基準，「本機有、雲端沒有、有基準」會被判成「雲端刪掉了」，把本機資料全部刪光。
