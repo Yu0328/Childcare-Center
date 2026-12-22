@@ -14,6 +14,8 @@ import {
   createGoogleAuth, readSyncMode, writeSyncMode, clearSyncMode, isOffline, SYNC_NAME_KEY,
 } from './googleAuth.js';
 import { createDriveClient } from './driveClient.js';
+import { fetchReportPhotos } from './photoSync.js';
+import { setPhotoFetcher } from '../storage/photoFetcher.js';
 import { createSyncEngine } from './syncEngine.js';
 import { renderSignInChoiceView } from '../ui/signInChoiceView.js';
 import { renderSyncHeader } from '../ui/syncHeader.js';
@@ -184,6 +186,7 @@ export function wireSyncControls({
     setTabIdentity(sub);
     // The design's two triggers: after a save (debounced) and on open / back to foreground.
     setWriteListener(onWrite);
+    setPhotoFetcher(reportId => fetchReportPhotos({ drive, reportId }));
     wireListenersOnce();
   }
 
@@ -197,6 +200,7 @@ export function wireSyncControls({
   function stopSyncing() {
     syncing = false;
     setWriteListener(null);
+    setPhotoFetcher(null);
     engine.cancelScheduled();
   }
 

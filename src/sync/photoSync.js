@@ -1,5 +1,7 @@
-import { runRequest, withStoredPhotos, photoFromStored } from '../storage/dbCore.js';
-import { writeSyncState, deleteSyncState } from '../storage/syncStateDb.js';
+import { runRequest, photoFromStored, blobToArrayBuffer } from '../storage/dbCore.js';
+import { todayIsoDate } from '../domain/ageTier.js';
+import { periodDateBounds } from '../ui/periodFields.js';
+import { writeSyncState, writeSyncStates, deleteSyncState } from '../storage/syncStateDb.js';
 import { mapWithConcurrency, MAX_CONCURRENCY, AuthExpiredError } from './driveClient.js';
 import { PHOTO_STORE } from './syncStores.js';
 
@@ -18,16 +20,30 @@ function collectLocalPhotos(snapshot) {
   return descriptors;
 }
 
-async function attachDownloadedPhoto(entry, photoUid, blob) {
-  const stored = await runRequest(entry.store, 'readonly', store => store.get(entry.id));
-  if (!stored) return;
-  const photos = (stored.photos || []).map(photo =>
-    photo.photoUid === photoUid ? { ...photo, blob } : photo
-  );
-  // Raw put, not putRecord: filling in bytes the cloud already has is not a local edit, and
-  // bumping updatedAt here would schedule a pointless re-upload of the whole record.
-  const next = await withStoredPhotos({ ...stored, photos, id: entry.id });
-  await runRequest(entry.store, 'readwrite', store => store.put(next));
+// Reads and writes the entry in one transaction, so neither a caption saved meanwhile nor another
+// photo of the same entry is lost. Raw put, not putRecord: filling in bytes the cloud already has is
+// not a local edit, and bumping updatedAt here would schedule a pointless re-upload of the record.
+async function attachDownloadedPhoto(entryId, photoUid, blob) {
+  const bytes = await blobToArrayBuffer(blob);
+  await runRequest(PHOTO_STORE, 'readwrite', store => {
+    const request = store.get(entryId);
+    request.addEventListener('success', () => {
+      const stored = request.result;
+      if (!stored) return;
+      const photos = (stored.photos || []).map(photo =>
+        photo?.photoUid === photoUid ? { ...photo, type: blob.type || photo.type, bytes } : photo
+      );
+      store.put({ ...stored, photos });
+    });
+    return request;
+  });
+}
+
+// A teacher works on this month's report and finishes last month's; older photos are fetched when
+// the report is opened (fetchReportPhotos). A year of them is hundreds of megabytes.
+function isRecent(period, now = new Date()) {
+  const bounds = periodDateBounds(period);
+  return !bounds || bounds.max >= todayIsoDate(new Date(now.getFullYear(), now.getMonth() - 1, 1));
 }
 
 // The snapshot only says whether a photo has content; its bytes are read here, one upload at a time.
@@ -42,13 +58,18 @@ export function planPhotos({ snapshot, cloudPhotos, state }) {
 
   const toUpload = [];
   const toDownload = [];
+  // Every photo the cloud has and this device lacks gets its state row before it is downloaded: that
+  // is how opening its report finds the file, and how deleting its entry deletes the cloud copy too.
+  const toRemember = [];
   for (const [photoUid, { entry, photo }] of localPhotos) {
     if (photo.hasContent && !state.has(photoUid)) {
       toUpload.push({ photoUid, entry });
     } else if (!photo.hasContent && cloudPhotos.has(photoUid)) {
       // Descriptor without bytes: this record arrived from the cloud and its photo has not been
       // fetched yet. Each photo is its own file, so an interrupted first sync resumes here.
-      toDownload.push({ photoUid, entry, fileId: cloudPhotos.get(photoUid).fileId });
+      const { fileId } = cloudPhotos.get(photoUid);
+      if (state.get(photoUid)?.fileId !== fileId) toRemember.push({ photoUid, fileId });
+      if (isRecent(snapshot.records.get(entry.payload.reportId)?.payload.period)) toDownload.push({ photoUid, entry, fileId });
     }
   }
 
@@ -62,13 +83,15 @@ export function planPhotos({ snapshot, cloudPhotos, state }) {
     }
   }
 
-  return { toUpload, toDownload, toTrash };
+  return { toUpload, toDownload, toTrash, toRemember };
 }
 
 export async function syncPhotos({
   drive, folderId, snapshot, cloudPhotos, state, cloudNow, concurrency = MAX_CONCURRENCY,
 }) {
-  const { toUpload, toDownload, toTrash } = planPhotos({ snapshot, cloudPhotos, state });
+  const { toUpload, toDownload, toTrash, toRemember } = planPhotos({ snapshot, cloudPhotos, state });
+  await writeSyncStates(toRemember.map(({ photoUid, fileId }) =>
+    ({ uid: photoUid, store: 'photo', hash: null, fileId, syncedAt: cloudNow })));
 
   const uploads = await mapWithConcurrency(toUpload, concurrency, async ({ photoUid, entry }) => {
     const blob = await readPhotoBlob(entry, photoUid);
@@ -77,16 +100,8 @@ export async function syncPhotos({
     await writeSyncState({ uid: photoUid, store: 'photo', hash: null, fileId, syncedAt: cloudNow });
   });
 
-  // Downloads run in parallel, but attaching is a read-modify-write of the whole entry: two photos
-  // of one entry attached at once would each write back a copy missing the other's bytes.
-  let attachQueue = Promise.resolve();
-  const downloads = await mapWithConcurrency(toDownload, concurrency, async ({ photoUid, entry, fileId }) => {
-    const blob = await drive.downloadPhoto(fileId);
-    const attached = attachQueue.then(() => attachDownloadedPhoto(entry, photoUid, blob));
-    attachQueue = attached.catch(() => {});
-    await attached;
-    await writeSyncState({ uid: photoUid, store: 'photo', hash: null, fileId, syncedAt: cloudNow });
-  });
+  const downloads = await mapWithConcurrency(toDownload, concurrency, async ({ photoUid, entry, fileId }) =>
+    attachDownloadedPhoto(entry.id, photoUid, await drive.downloadPhoto(fileId)));
 
   const trashes = await mapWithConcurrency(toTrash, concurrency, async ({ photoUid, fileId }) => {
     await drive.trashFile(fileId);
@@ -101,4 +116,22 @@ export async function syncPhotos({
     failed: all.filter(r => !r.ok).length,
     authExpired: all.some(r => r.error instanceof AuthExpiredError),
   };
+}
+
+// The photos of one report that are only in the cloud: how many, and a promise of how many are still
+// missing after trying to download them.
+export async function fetchReportPhotos({ drive, reportId }) {
+  const entries = await runRequest(PHOTO_STORE, 'readonly', store => store.index('by_reportId').getAll(reportId));
+  const targets = [];
+  for (const entry of entries) {
+    for (const photo of entry.photos || []) {
+      if (!photo?.photoUid || photo.bytes || photo.blob) continue;
+      const row = await runRequest('syncState', 'readonly', store => store.get(photo.photoUid));
+      if (row) targets.push({ entryId: entry.id, photoUid: photo.photoUid, fileId: row.fileId });
+    }
+  }
+  const done = mapWithConcurrency(targets, MAX_CONCURRENCY, async ({ entryId, photoUid, fileId }) =>
+    attachDownloadedPhoto(entryId, photoUid, await drive.downloadPhoto(fileId))
+  ).then(results => results.filter(result => !result.ok).length);
+  return { missing: targets.length, done };
 }

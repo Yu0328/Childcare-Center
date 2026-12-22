@@ -19,6 +19,11 @@ export async function writeSyncState(entry) {
   await runRequest('syncState', 'readwrite', store => store.put(entry));
 }
 
+export async function writeSyncStates(rows) {
+  if (rows.length === 0) return;
+  await runRequest('syncState', 'readwrite', store => rows.map(row => store.put(row)).at(-1));
+}
+
 export async function deleteSyncState(uid) {
   await runRequest('syncState', 'readwrite', store => store.delete(uid));
 }

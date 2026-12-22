@@ -17,6 +17,11 @@ export function validCaptionGroups(entry) {
   return wellFormed && groups.reduce((sum, g) => sum + g.size, 0) === (entry.photos || []).length ? groups : null;
 }
 
+// The same for an entry whose photos are not all on this device: its groups count the stored photos.
+export function storedCaptionGroups(entry) {
+  return validCaptionGroups({ ...entry, photos: { length: entry.storedPhotoCount ?? (entry.photos || []).length } });
+}
+
 const joinTexts = texts => texts.filter(text => text.trim()).join('\n');
 export const joinCaption = groups => joinTexts(groups.map(g => g.text));
 

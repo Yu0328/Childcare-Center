@@ -37,6 +37,74 @@ function withoutPhotoContent(row) {
   };
 }
 
+// Fills in what records from older versions lack.
+async function repair(store, row) {
+  // Records written before the uid gate existed get one now. updatedAt falls back to
+  // createdAt (or the epoch) rather than "now": stamping now would claim every pre-existing
+  // record was just edited, and on a first sync between two such devices that would turn
+  // every single record into a two-sided conflict.
+  if (!row.uid || !row.updatedAt) {
+    row.uid = row.uid || newUid();
+    row.updatedAt = row.updatedAt || row.createdAt || new Date(0).toISOString();
+    await rawPut(store, row);
+  }
+  // updatedAt is guaranteed set by the block above, and — since it already travels through
+  // sync and gets backfilled identically on every device when missing — is a safe, cross-
+  // device-consistent stand-in for a creation time nobody recorded at the time.
+  if (ORDERED_STORES.has(store) && !row.createdAt) {
+    row.createdAt = row.updatedAt;
+    await rawPut(store, row);
+  }
+  // 點滴分享 photos added before this backfill existed never got a photoUid at all (the UI
+  // never assigned one) — every sync lookup keys on it, so such a photo was invisible to
+  // upload/download forever. Each device mints its own fresh id here, so a photo already
+  // broken on more than one device becomes two separate Drive files rather than merging into
+  // one; that's a one-time cost of healing already-broken history, not an ongoing issue.
+  if (store === PHOTO_STORE && (row.photos || []).some(photo => photo && !photo.photoUid)) {
+    row.photos = row.photos.map(photo =>
+      photo && !photo.photoUid ? { ...photo, photoUid: newUid() } : photo
+    );
+    await rawPut(store, row);
+  }
+}
+
+const hasOldBlob = row => (row.photos || []).some(photo => photo && !photo.bytes && photo.blob);
+
+// One entry at a time, keeping none of the photos' bytes: a year of them is far more than a phone
+// lets a page hold.
+async function readPhotoRows() {
+  const rows = [];
+  const toRepair = [];
+  await runRequest(PHOTO_STORE, 'readonly', store => {
+    const request = store.openCursor();
+    request.onsuccess = () => {
+      const cursor = request.result;
+      if (!cursor) return;
+      const row = cursor.value;
+      if (!row.uid || !row.updatedAt || !row.createdAt || hasOldBlob(row)
+        || (row.photos || []).some(photo => photo && !photo.photoUid)) toRepair.push(row.id);
+      else rows.push(withoutPhotoContent(row));
+      cursor.continue();
+    };
+    return store.count(); // runRequest reads the result of what it gets back; a moving cursor has none
+  });
+  for (const id of toRepair) {
+    let row = await runRequest(PHOTO_STORE, 'readonly', store => store.get(id));
+    if (!row) continue;
+    // An old-format entry is read into Blobs right away: its stored Blob can stop being readable in
+    // Safari once other async work has run (see listHighlightEntriesForReport). Writing it back moves
+    // it to the bytes format here, instead of waiting for an edit that may never come: a readable
+    // photo keeps its bytes, an unreadable one loses its dead Blob, and photoSync re-downloads it.
+    if (hasOldBlob(row)) {
+      row = await withReadablePhotos(row);
+      await rawPut(PHOTO_STORE, row);
+    }
+    await repair(PHOTO_STORE, row);
+    rows.push(withoutPhotoContent(row));
+  }
+  return rows.sort((a, b) => a.id - b.id);
+}
+
 let lastRead = null;
 
 // `reused` says which part came from the previous read because the write marks hadn't moved: 'all',
@@ -58,53 +126,14 @@ export async function readLocalSnapshot({ fresh = false } = {}) {
 
   const rows = new Map();
   for (const { store } of SYNC_STORES) {
-    let all = store === PHOTO_STORE && reusedPhotoRows
-      ? reusedPhotoRows
-      : await runRequest(store, 'readonly', objectStore => objectStore.getAll());
-    // Only old-format entries are read into Blobs, and right away: their stored Blob can stop being
-    // readable in Safari once other async work has run (see listHighlightEntriesForReport).
-    if (store === PHOTO_STORE && !reusedPhotoRows) {
-      const hasOldBlob = row => (row.photos || []).some(photo => photo && !photo.bytes && photo.blob);
-      const oldFormatIds = new Set(all.filter(hasOldBlob).map(row => row.id));
-      all = await Promise.all(all.map(row => (oldFormatIds.has(row.id) ? withReadablePhotos(row) : row)));
-      // Moves every old-format entry to the bytes format here, instead of waiting for an edit that
-      // may never come: a readable photo keeps its bytes, an unreadable one loses its dead Blob, and
-      // photoSync below re-downloads it from the cloud copy.
-      for (const row of all) if (oldFormatIds.has(row.id)) await rawPut(store, row);
-    }
-
+    const all = store !== PHOTO_STORE ? await runRequest(store, 'readonly', objectStore => objectStore.getAll())
+      : reusedPhotoRows ?? await readPhotoRows();
     for (const row of all) {
-      // Records written before the uid gate existed get one now. updatedAt falls back to
-      // createdAt (or the epoch) rather than "now": stamping now would claim every pre-existing
-      // record was just edited, and on a first sync between two such devices that would turn
-      // every single record into a two-sided conflict.
-      if (!row.uid || !row.updatedAt) {
-        row.uid = row.uid || newUid();
-        row.updatedAt = row.updatedAt || row.createdAt || new Date(0).toISOString();
-        await rawPut(store, row);
-      }
-      // updatedAt is guaranteed set by the block above, and — since it already travels through
-      // sync and gets backfilled identically on every device when missing — is a safe, cross-
-      // device-consistent stand-in for a creation time nobody recorded at the time.
-      if (ORDERED_STORES.has(store) && !row.createdAt) {
-        row.createdAt = row.updatedAt;
-        await rawPut(store, row);
-      }
-      // 點滴分享 photos added before this backfill existed never got a photoUid at all (the UI
-      // never assigned one) — every sync lookup keys on it, so such a photo was invisible to
-      // upload/download forever. Each device mints its own fresh id here, so a photo already
-      // broken on more than one device becomes two separate Drive files rather than merging into
-      // one; that's a one-time cost of healing already-broken history, not an ongoing issue.
-      if (store === PHOTO_STORE && (row.photos || []).some(photo => photo && !photo.photoUid)) {
-        row.photos = row.photos.map(photo =>
-          photo && !photo.photoUid ? { ...photo, photoUid: newUid() } : photo
-        );
-        await rawPut(store, row);
-      }
+      if (store !== PHOTO_STORE) await repair(store, row);
       uidById.set(refKey(store, row.id), row.uid);
       idByUid.set(refKey(store, row.uid), row.id);
     }
-    rows.set(store, store === PHOTO_STORE && !reusedPhotoRows ? all.map(withoutPhotoContent) : all);
+    rows.set(store, all);
   }
 
   const uidOf = (store, id) => uidById.get(refKey(store, id));

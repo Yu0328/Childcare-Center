@@ -25,9 +25,13 @@ function fakeDrive({ downloads = {} } = {}) {
   };
 }
 
+// This month: only recent reports' photos are downloaded on their own (tests/photosOnDemand.test.js).
+const now = new Date();
+const THIS_MONTH = `${now.getFullYear() - 1911}年${String(now.getMonth() + 1).padStart(2, '0')}月`;
+
 async function seedEntry(photos) {
   const child = await addChild({ name: '測試童', birthDate: '2024-01-01' });
-  const report = await addParentReport({ childId: child.id, tier: 'Ⅳ', period: '115年06月' });
+  const report = await addParentReport({ childId: child.id, tier: 'Ⅳ', period: THIS_MONTH });
   const entry = await addHighlightEntry({ reportId: report.id, photos, caption: '玩水' });
   return { report, entry };
 }

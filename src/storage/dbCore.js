@@ -135,7 +135,12 @@ export function openDatabase() {
   });
 }
 
+// How often this tab has written the sync state: unchanged means a copy read earlier still holds.
+let syncStateWrites = 0;
+export const syncStateWriteCount = () => syncStateWrites;
+
 export function runRequest(storeName, mode, fn) {
+  if (storeName === 'syncState' && mode === 'readwrite') syncStateWrites += 1;
   return openDatabase().then(
     db =>
       new Promise((resolve, reject) => {
@@ -161,6 +166,7 @@ export function runRequest(storeName, mode, fn) {
 // Many new records from the cloud with their sync state, all or nothing, in one transaction: opening
 // the database twice per record was most of a first sync's local time. Returns the new local ids.
 export async function addSyncedRows(storeName, rows) {
+  syncStateWrites += 1;
   const db = await openDatabase();
   return new Promise((resolve, reject) => {
     const tx = db.transaction([storeName, 'syncState'], 'readwrite');

@@ -1,4 +1,4 @@
-import { newUid, runRequest, putRecord } from '../storage/dbCore.js';
+import { newUid, runRequest, putRecord, syncStateWriteCount } from '../storage/dbCore.js';
 import {
   readSyncState, writeSyncState, deleteSyncState, bindSyncStateToFolder,
   listTombstones, deleteTombstone, purgeExpiredTombstones, takeListingMark, writeListingMark,
@@ -79,6 +79,13 @@ export function createSyncEngine({
   };
   let running = null;
   let resumed = false;
+  // With thousands of records, reading the sync state is a good part of a sync that has nothing to do.
+  let stateRead = null;
+  async function currentState({ fresh = false } = {}) {
+    const writes = syncStateWriteCount();
+    if (fresh || stateRead?.writes !== writes) stateRead = { writes, rows: await readSyncState() };
+    return stateRead.rows;
+  }
   let debounceTimer = null;
 
   function setStatus(changes) {
@@ -113,9 +120,10 @@ export function createSyncEngine({
   async function runOnce() {
     setStatus({ phase: 'syncing', error: null });
 
+    stateRead = null; // other tabs write it too
     const mark = takeListingMark();
     if (mark && !resumed && drive.resume) {
-      const known = await readSyncState();
+      const known = await currentState();
       if (known.size > 0) drive.resume({ ...mark, files: rebuildListing(known, mark) });
     }
     resumed = true;
@@ -124,7 +132,8 @@ export function createSyncEngine({
     await bindSyncStateToFolder(folderId);
     await purgeExpiredTombstones(Date.now());
 
-    let state = await readSyncState();
+    // A copy: forgetSynced below edits it.
+    let state = new Map(await currentState());
     let snapshot = await readLocalSnapshot({ fresh: state.size === 0 });
     // state is empty only before this device's very first successful sync — the one time there
     // can be a large existing dataset to move in a single pass. An everyday sync only touches a
@@ -397,10 +406,11 @@ export function createSyncEngine({
     }
 
     // --- photos ---
-    state = await readSyncState();
+    state = await currentState();
     snapshot = await readLocalSnapshot();
-    if (snapshot.reused && Object.values(planPhotos({ snapshot, cloudPhotos, state })).some(list => list.length > 0)) {
-      snapshot = await readLocalSnapshot({ fresh: true });
+    if (Object.values(planPhotos({ snapshot, cloudPhotos, state })).some(list => list.length > 0)) {
+      state = await currentState({ fresh: true });
+      if (snapshot.reused) snapshot = await readLocalSnapshot({ fresh: true });
     }
     const photoResult = await syncPhotos({ drive, folderId, snapshot, cloudPhotos, state, cloudNow, concurrency });
 
@@ -437,8 +447,7 @@ export function createSyncEngine({
       const kept = drive.checkpoint?.();
       if (kept) {
         const { files, ...rest } = kept;
-        const photosMoved = photoResult.uploaded + photoResult.downloaded + photoResult.trashed > 0;
-        const difference = diffListing(files, photosMoved ? await readSyncState() : state);
+        const difference = diffListing(files, await currentState());
         if (difference) writeListingMark({ ...rest, ...difference });
       }
     } catch (err) {

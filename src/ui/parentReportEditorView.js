@@ -1,6 +1,7 @@
 import { escapeHtml } from './escapeHtml.js';
 import { headerButtonLabel } from './headerButtonLabel.js';
 import { loadWord } from './loadWord.js';
+import { waitForPhotos } from '../storage/photoFetcher.js';
 import { listCoursePlanEntriesForReport, listCourseOccurrencesForEntry, listDevelopmentRecordEntriesForReport, listBehaviorObservationsForReport, listHighlightEntriesForReport, updateParentReport } from '../storage/parentReportDb.js';
 import { renderCoursePlanTab } from './courseplanTabView.js';
 import { renderDevelopmentRecordTab } from './developmentRecordTabView.js';
@@ -73,6 +74,11 @@ export async function renderParentReportEditorView(container, { child, report, o
   container.querySelector('[data-action="export"]').addEventListener('click', oneAtATime(async () => {
     const errorEl = container.querySelector('[data-error="export"]');
     try {
+      const missing = await waitForPhotos(report.id, {
+        onWait: count => { errorEl.textContent = `正在下載 ${count} 張照片…`; }, limitMs: 60000, retryNow: true,
+      });
+      errorEl.textContent = '';
+      if (missing && !confirm(`有 ${missing} 張照片還沒下載到這台裝置，現在匯出的 Word 會少這些照片。要照樣匯出嗎？`)) return;
       let data = await loadReportData(report);
       const hits = findTodayWords(data);
       if (hits.length) {

@@ -1,6 +1,6 @@
 import { DOMAINS } from '../data/indicators.js';
 import { toRocDate } from '../export/rocDate.js';
-import { validCaptionGroups, groupPhotoLabels } from './highlightCaptions.js';
+import { storedCaptionGroups, groupPhotoLabels } from './highlightCaptions.js';
 
 // Words a parent reading the exported file at month's end can't pin to a date — see
 // docs/superpowers/specs/2026-10-04-today-word-check-design.md.
@@ -26,7 +26,7 @@ export function findTodayWords({
     add('observationNarrative', observation.id, `行為觀察｜${observation.title}｜內容`, observation.narrative);
   }
   for (const highlight of highlightEntries) {
-    const groups = validCaptionGroups(highlight);
+    const groups = storedCaptionGroups(highlight);
     if (!groups) {
       add('highlight', highlight.id, '點滴分享｜照片說明', highlight.caption);
       continue;

@@ -177,7 +177,9 @@ export async function listHighlightEntriesForReport(reportId) {
   // An entry from before this field existed has none — sorts first (oldest), stable among ties.
   entries = entries.sort((a, b) => (a.createdAt || '').localeCompare(b.createdAt || ''));
   return Promise.all(
-    entries.map(async entry => ({
+    // storedPhotoCount: how many photos the entry really has, including any left out below.
+    // Non-enumerable, like storedIndex.
+    entries.map(async entry => Object.defineProperty({
       ...entry,
       photos: (
         await Promise.all(
@@ -200,7 +202,7 @@ export async function listHighlightEntriesForReport(reportId) {
           })
         )
       ).filter(Boolean),
-    }))
+    }, 'storedPhotoCount', { value: entry.photos.length }))
   );
 }
 

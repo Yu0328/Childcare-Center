@@ -1,10 +1,11 @@
+import { waitForPhotos } from '../storage/photoFetcher.js';
 import { showToast } from './toast.js';
 import { compressImage } from '../media/imagePreprocess.js';
 import { newUid } from '../storage/dbCore.js';
 import {
   addHighlightEntry, listHighlightEntriesForReport, deleteHighlightEntry, saveHighlightEdit, removeHighlightPhoto,
 } from '../storage/parentReportDb.js';
-import { validCaptionGroups } from '../domain/highlightCaptions.js';
+import { validCaptionGroups, storedCaptionGroups } from '../domain/highlightCaptions.js';
 import { escapeHtml } from './escapeHtml.js';
 import { formPopupMarkup, wireFormPopup, wireEditForm } from './formPopup.js';
 import { wireRowClickEdit } from './rowClickEdit.js';
@@ -68,8 +69,10 @@ function splitPhotosHtml(entry, groups) {
   `;
 }
 
-function existingEntryCard(entry) {
+function existingEntryCard(entry, { waitingForPhotos }) {
   const groups = validCaptionGroups(entry);
+  // Its descriptions belong to photos that aren't all here: saving the form would merge them into one.
+  const lockEdit = waitingForPhotos && !groups && storedCaptionGroups(entry);
   const photos = groups
     ? splitPhotosHtml(entry, groups)
     : `<div class="highlight-thumbs">${[0, 1, 2].map(i => savedThumbHtml(entry.photos[i], i, entry.id)).join('')}</div>`;
@@ -78,7 +81,7 @@ function existingEntryCard(entry) {
       <p class="entry-row__note highlight-caption-line">${groups ? `分開描述（${groups.length} 段）` : escapeHtml(entry.caption)}</p>
       ${photos}
       <div class="entry-row__actions">
-        <button type="button" class="btn btn--edit btn--small" data-row-edit data-edit-highlight="${escapeHtml(entry.id)}" aria-label="編輯點滴分享：${escapeHtml(entry.caption)}">編輯</button>
+        <button type="button" class="btn btn--edit btn--small" data-row-edit data-edit-highlight="${escapeHtml(entry.id)}"${lockEdit ? ' disabled title="照片下載完才能編輯"' : ''} aria-label="編輯點滴分享：${escapeHtml(entry.caption)}">編輯</button>
         <button type="button" class="btn--delete-circle" data-delete-highlight="${escapeHtml(entry.id)}" aria-label="刪除點滴分享：${escapeHtml(entry.caption)}">×</button>
       </div>
       <div class="entry-form" data-highlight-edit-form-for="${escapeHtml(entry.id)}" hidden>
@@ -99,6 +102,9 @@ export async function renderHighlightsTab(
   container,
   { report, onChange, confirmDelete = message => (typeof confirm === 'function' ? confirm(message) : false) }
 ) {
+  const stillMissing = await waitForPhotos(report.id, {
+    onWait: count => { container.innerHTML = `<p class="view-loading" role="status">正在下載 ${count} 張照片…</p>`; },
+  });
   const entries = await listHighlightEntriesForReport(report.id);
   const pendingPhotos = [null, null, null]; // in-memory only, see Task 17's design note
   // Shrinking a phone photo takes about a second; 新增 waits on this so a quick tap doesn't save
@@ -132,7 +138,8 @@ export async function renderHighlightsTab(
         `,
         fabLabel: '新增點滴分享',
       })}
-      <div class="entry-list-wrap">${entries.map(existingEntryCard).join('')}</div>
+      <div class="entry-list-wrap">${stillMissing
+        ? `<p class="field-error" role="status" data-photos-missing>還有 ${stillMissing} 張照片沒下載到這台裝置。請確認網路和登入狀態，一分鐘後再打開這一頁。</p>` : ''}${entries.map(entry => existingEntryCard(entry, { waitingForPhotos: stillMissing > 0 })).join('')}</div>
     </div>
   `;
 
