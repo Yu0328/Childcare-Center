@@ -99,6 +99,22 @@ export function itemVisibleToChild(item, childId) {
   return item.childId === undefined || item.childId === childId;
 }
 
+// One child's items on one day. Two devices that each open the same empty day before syncing leave
+// it with two slots, so every matching slot counts, not just the first.
+export function itemsOnDay(slots, itemsBySlotId, { tier, weekIndex, weekday, childId }) {
+  return slots
+    .filter(s => s.tier === tier && s.weekIndex === weekIndex && s.weekday === weekday)
+    .flatMap(s => itemsBySlotId[s.id] || [])
+    .filter(item => itemVisibleToChild(item, childId));
+}
+
+export async function listItemsOnDay(planId, day) {
+  const slots = await listPlanSlotsForPlan(planId);
+  const itemsBySlotId = {};
+  for (const slot of slots) itemsBySlotId[slot.id] = await listPlanSlotItems(slot.id);
+  return itemsOnDay(slots, itemsBySlotId, day);
+}
+
 export async function updatePlanSlotItem(id, changes) {
   const existing = await runRequest('planSlotItems', 'readonly', store => store.get(id));
   if (!existing) throw new Error(`PlanSlotItem ${id} not found`);

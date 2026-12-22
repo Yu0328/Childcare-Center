@@ -19,9 +19,20 @@ function byDependencyOrder(a, b) {
   return STORE_ORDER.get(a.store) - STORE_ORDER.get(b.store);
 }
 
-export function createSyncEngine({ drive, resolveConflicts, onStatus = () => {}, debounceMs = 2000 }) {
+// Files vanishing from Drive look exactly like deletes made on another device. A few are taken at
+// face value; this many at once (and this share of everything here) may be an accident in the
+// Drive folder, so the teacher is asked first.
+const MASS_DELETE_MIN = 20;
+const MASS_DELETE_SHARE = 0.2;
+
+export function createSyncEngine({
+  drive, resolveConflicts, onStatus = () => {}, debounceMs = 2000,
+  // Resolves 'delete', 'keep' (upload them again), or anything else for "not decided yet".
+  confirmMassDelete = async () => 'delete',
+}) {
   let status = {
-    phase: 'idle', textSyncedAt: null, photoSyncedAt: null, photoPending: 0, needsReview: 0, error: null,
+    phase: 'idle', textSyncedAt: null, photoSyncedAt: null, photoPending: 0, needsReview: 0,
+    conflictsWaiting: 0, deletesWaiting: 0, error: null,
   };
   let running = null;
   let debounceTimer = null;
@@ -98,6 +109,31 @@ export function createSyncEngine({ drive, resolveConflicts, onStatus = () => {},
       local: snapshot.records, cloud: cloudRecords, state, tombstones: await listTombstones(),
     });
 
+    let deletesWaiting = 0;
+    const missing = plan.localDeletes.map(uid => snapshot.records.get(uid));
+    if (missing.length >= MASS_DELETE_MIN && missing.length >= snapshot.records.size * MASS_DELETE_SHARE) {
+      const answer = await confirmMassDelete({
+        count: missing.length,
+        childNames: missing.filter(entry => entry.store === 'children').map(entry => entry.record.name),
+      });
+      if (answer === 'keep') {
+        // Forgetting the base turns each into a brand-new record, which the upload pass sends up.
+        for (const uid of plan.localDeletes) {
+          await deleteSyncState(uid);
+          state.delete(uid);
+        }
+        for (const entry of missing) {
+          for (const photo of (entry.store === PHOTO_STORE && entry.record.photos) || []) {
+            if (!cloudPhotos.has(photo.photoUid)) await deleteSyncState(photo.photoUid);
+          }
+        }
+        plan.creates.push(...plan.localDeletes);
+      } else if (answer !== 'delete') {
+        deletesWaiting = missing.length;
+      }
+      if (answer !== 'delete') plan.localDeletes = [];
+    }
+
     // --- downloads (cloud-only or cloud-newer) ---
     const downloadTargets = plan.downloads.map(uid => ({ uid, ...cloudRecords.get(uid) }));
     const fetched = await mapWithConcurrency(downloadTargets, concurrency, async target => ({
@@ -160,6 +196,9 @@ export function createSyncEngine({ drive, resolveConflicts, onStatus = () => {},
     // local, unmerged payload and silently overwrite the concurrent cloud edit it was supposed to
     // merge with. Skipping it leaves both the record and its uid untouched for a later sync.
     const deferredUids = new Set();
+    // Conflicts resolveConflicts gave no answer for (the teacher is mid-edit): neither side is
+    // touched, so the next sync asks again.
+    let conflictsWaiting = 0;
     for (const item of autoMerged.sort(byDependencyOrder)) {
       const outcome = await applyRemoteRecord({ store: item.store, uid: item.uid, payload: item.merged }, snapshot);
       if (outcome === 'deferred') deferredUids.add(item.uid);
@@ -171,8 +210,11 @@ export function createSyncEngine({ drive, resolveConflicts, onStatus = () => {},
       })));
       const choices = new Map(answers.map(answer => [answer.uid, answer.choice]));
       for (const conflict of conflicts.sort(byDependencyOrder)) {
-        const choice = choices.get(conflict.uid) || 'local';
-        if (choice === 'cloud') {
+        const choice = choices.get(conflict.uid);
+        if (!choice) {
+          deferredUids.add(conflict.uid);
+          conflictsWaiting += 1;
+        } else if (choice === 'cloud') {
           const outcome = await applyRemoteRecord(
             { store: conflict.store, uid: conflict.uid, payload: conflict.cloudPayload }, snapshot
           );
@@ -200,8 +242,9 @@ export function createSyncEngine({ drive, resolveConflicts, onStatus = () => {},
       .map(uid => {
         const entry = snapshot.records.get(uid);
         if (!entry) return null;
-        const known = state.get(uid) || cloudRecords.get(uid);
-        return { uid, store: entry.store, payload: entry.payload, fileId: known && known.fileId };
+        // The cloud's own file id, not the remembered one: a record another device put back after a
+        // mass delete lives in a new file, and the remembered file is in the trash.
+        return { uid, store: entry.store, payload: entry.payload, fileId: cloudRecords.get(uid)?.fileId };
       })
       .filter(Boolean);
 
@@ -267,6 +310,8 @@ export function createSyncEngine({ drive, resolveConflicts, onStatus = () => {},
       photoSyncedAt: photoResult.failed > 0 ? status.photoSyncedAt : cloudNow,
       photoPending: photoResult.failed,
       needsReview,
+      conflictsWaiting,
+      deletesWaiting,
       error: textFailed ? 'NETWORK' : null,
     });
   }

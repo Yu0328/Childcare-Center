@@ -3,7 +3,7 @@ import { getChild, listChildren } from '../storage/db.js';
 import {
   listPlanSlotsForPlan, listPlanSlotItems, listChildItemOverridesForPlan,
   getOrCreatePlanSlot, addPlanSlotItem, updatePlanSlotItem, deletePlanSlotItem, setChildItemOverride,
-  updateMonthlyCoursePlan, deleteChildItemOverridesForChild, deleteChildOnlyItemsForChild, itemVisibleToChild,
+  updateMonthlyCoursePlan, deleteChildItemOverridesForChild, deleteChildOnlyItemsForChild, itemsOnDay, listItemsOnDay,
   splitSharedItems,
 } from '../storage/monthlyPlanDb.js';
 import { childItemCounts, copyMonthlyPlan } from '../domain/copyMonthlyPlan.js';
@@ -72,10 +72,6 @@ const progressLabelHtml = (state, label) => `${progressDotHtml(state)}${label}`;
 const PROGRESS_LEGEND = PROGRESS_MARKS.map(([state, label]) => `<span>${progressLabelHtml(state, label)}</span>`).join('');
 const NO_INDICATOR_LABEL = '（不選指標，純活動）';
 
-function findSlot(slots, tier, weekIndex, weekday) {
-  return slots.find(s => s.tier === tier && s.weekIndex === weekIndex && s.weekday === weekday);
-}
-
 function itemHtml(item, override) {
   const classes = ['monthly-calendar__item'];
   if (override?.notAchieved) classes.push('monthly-calendar__item--not-achieved');
@@ -96,8 +92,7 @@ function itemHtml(item, override) {
 }
 
 function dayCellHtml(child, tier, week, day, data) {
-  const slot = findSlot(data.slots, tier, week.weekIndex, day.weekday);
-  const items = (slot ? data.itemsBySlotId[slot.id] || [] : []).filter(item => itemVisibleToChild(item, child.id));
+  const items = itemsOnDay(data.slots, data.itemsBySlotId, { tier, weekIndex: week.weekIndex, weekday: day.weekday, childId: child.id });
   const itemsHtml = items
     .map(item => itemHtml(item, data.overrideByKey.get(`${child.id}:${item.id}`)))
     .join('');
@@ -602,7 +597,7 @@ export async function renderMonthlyPlanEditorView(
     const loadingFor = selected;
     const { child, tier, week, day } = selected;
     const slot = await getOrCreatePlanSlot({ planId: plan.id, tier, weekIndex: week.weekIndex, weekday: day.weekday });
-    const items = (await listPlanSlotItems(slot.id)).filter(item => itemVisibleToChild(item, child.id));
+    const items = await listItemsOnDay(plan.id, { tier, weekIndex: week.weekIndex, weekday: day.weekday, childId: child.id });
     const allOverrides = await listChildItemOverridesForPlan(plan.id);
     // Another day was clicked while this one loaded: its own load paints the panel, not this stale one.
     if (selected !== loadingFor) return;

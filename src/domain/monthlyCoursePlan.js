@@ -1,4 +1,4 @@
-import { getOrCreatePlanSlot, listPlanSlotItems, addPlanSlotItem, itemVisibleToChild } from '../storage/monthlyPlanDb.js';
+import { getOrCreatePlanSlot, listItemsOnDay, addPlanSlotItem } from '../storage/monthlyPlanDb.js';
 import { CENTER } from '../centers.js';
 
 // A centre can name its own fixed days (src/centers.js `monthlyPlanDefaults`); Wed/Thu stay open for 適性.
@@ -28,7 +28,7 @@ export async function seedDefaultPlanSlots({ plan, weeks }) {
       for (const [weekday, activityName] of DEFAULTS) {
         if (!week.days.some(d => d.weekday === weekday)) continue;
         const slot = await getOrCreatePlanSlot({ planId: plan.id, tier, weekIndex: week.weekIndex, weekday });
-        const existingItems = (await listPlanSlotItems(slot.id)).filter(item => itemVisibleToChild(item, childId));
+        const existingItems = await listItemsOnDay(plan.id, { tier, weekIndex: week.weekIndex, weekday, childId });
         if (existingItems.length === 0) {
           await addPlanSlotItem({ slotId: slot.id, indicatorCode: null, activityName, indicatorText: '', childId });
         }

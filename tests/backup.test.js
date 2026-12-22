@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { Blob as NodeBlob } from 'node:buffer';
 import * as parentReportDb from '../src/storage/parentReportDb.js';
 import { addChild, addForm, addEntry, listChildren, listFormsForChild, listEntriesForForm, clearAllData } from '../src/storage/db.js';
+import { runRequest } from '../src/storage/dbCore.js';
 import { exportBackup, importBackup, importHugeBackupFile } from '../src/storage/backup.js';
 
 // jsdom's Blob polyfill isn't recognized by Node's native structuredClone (used internally by
@@ -92,6 +93,49 @@ describe('backup export/import', () => {
 
     await expect(importBackup(JSON.stringify(data))).rejects.toThrow('目前資料沒有被動到');
     expect((await listChildren()).map(c => c.name)).toEqual(['陳小安']);
+  });
+
+  it('總表裡對不到指標的紀錄，活動名稱備份還原後還在', async () => {
+    const child = await addChild({ name: '陳小安', birthDate: '2024-11-01' });
+    const form = await addForm({ childId: child.id, tier: 'Ⅳ', period: '115年01月' });
+    await addEntry({ formId: form.id, indicatorCode: '其他', activityName: '堆積木', date: '2026-01-07', status: 'developed', note: '' });
+    const parts = await exportBackup();
+    await importBackup(parts.join(''));
+    const [restored] = await listFormsForChild((await listChildren())[0].id);
+    expect((await listEntriesForForm(restored.id))[0].activityName).toBe('堆積木');
+  });
+
+  it('備份裡找不到上層資料的紀錄不還原，不留下看不到的資料', async () => {
+    await addChild({ name: '陳小安', birthDate: '2024-11-01' });
+    const data = JSON.parse((await exportBackup()).join(''));
+    const childId = data.children[0].id;
+    Object.assign(data, {
+      forms: [{ id: 1, childId: 999, tier: 'Ⅳ', period: '115年01月' }],
+      entries: [{ id: 1, formId: 1, indicatorCode: 'Ⅳ-1-1', date: '2026-01-07', status: 'developed', note: '' }],
+      parentReports: [{ id: 1, childId, tier: 'Ⅳ', period: '115年01月' }, { id: 2, childId: 999, tier: 'Ⅳ', period: '115年01月' }],
+      coursePlanEntries: [{ id: 1, reportId: 1, indicatorCode: 'Ⅳ-1-1' }, { id: 2, reportId: 2, indicatorCode: 'Ⅳ-1-1' }],
+      courseOccurrences: [{ id: 1, entryId: 2, date: '2026-01-07' }],
+      developmentRecordEntries: [
+        { id: 1, reportId: 1, domain: 1, courseEntryIds: [1, 2], narrative: '' },
+        { id: 2, reportId: 2, domain: 1, courseEntryIds: [], narrative: '' },
+      ],
+      behaviorObservations: [{ id: 1, reportId: 2, title: '', narrative: '' }],
+      highlightEntries: [{ id: 1, reportId: 2, photos: [], caption: '' }],
+      monthlyCoursePlans: [{ id: 1, period: '115年01月', childIds: [childId], childTiers: { [childId]: 'Ⅳ' } }],
+      planSlots: [{ id: 1, planId: 1, tier: 'Ⅳ', weekIndex: 1, weekday: 1 }, { id: 2, planId: 999, tier: 'Ⅳ', weekIndex: 1, weekday: 1 }],
+      planSlotItems: [{ id: 1, slotId: 1, activityName: 'a', childId }, { id: 2, slotId: 2, activityName: 'b', childId }],
+      childItemOverrides: [{ id: 1, planId: 999, childId, itemId: 1, notAchieved: true }],
+    });
+    await importBackup(JSON.stringify(data));
+
+    const count = store => runRequest(store, 'readonly', s => s.count());
+    expect(await Promise.all([
+      'forms', 'entries', 'parentReports', 'coursePlanEntries', 'courseOccurrences', 'developmentRecordEntries',
+      'behaviorObservations', 'highlightEntries', 'planSlots', 'planSlotItems', 'childItemOverrides',
+    ].map(count))).toEqual([0, 0, 1, 1, 0, 1, 0, 0, 1, 1, 0]);
+    const [record] = await runRequest('developmentRecordEntries', 'readonly', s => s.getAll());
+    const [course] = await runRequest('coursePlanEntries', 'readonly', s => s.getAll());
+    expect(record.courseEntryIds).toEqual([course.id]);
   });
 
   it('rejects an unsupported backup version', async () => {

@@ -7,7 +7,7 @@ import { DEFAULT_TEXT_SIZE, FONT, PAGE_SIZE, emptyParagraph, headerIconRunInFron
 import { buildMonthlyCalendar, weekIndexLabel } from '../domain/monthlyCalendar.js';
 import { parsePeriod } from '../ui/periodFields.js';
 import { calculateAgeInMonths } from '../domain/ageTier.js';
-import { itemVisibleToChild } from '../storage/monthlyPlanDb.js';
+import { itemsOnDay } from '../storage/monthlyPlanDb.js';
 import { CENTER } from '../centers.js';
 
 // This document's local textParagraph-equivalent helpers are kept separate from docxShared.js's
@@ -199,10 +199,6 @@ function weekHeaderRow(weeks, widths) {
   });
 }
 
-function findSlot(slots, tier, weekIndex, weekday) {
-  return slots.find(s => s.tier === tier && s.weekIndex === weekIndex && s.weekday === weekday);
-}
-
 // The child's name+age+tier occupies the first column once, vertically merged down through every
 // date/content row pair (per the real sample's <w:vMerge>) rather than repeated per row — restart
 // on the very first body row, continue (empty) on every row after it.
@@ -259,8 +255,7 @@ function contentRow(weeks, weekday, widths, tier, childId, slots, itemsBySlotId,
         children: [emptyParagraph()],
       });
     }
-    const slot = findSlot(slots, tier, week.weekIndex, weekday);
-    const items = (slot ? itemsBySlotId[slot.id] || [] : []).filter(item => itemVisibleToChild(item, childId));
+    const items = itemsOnDay(slots, itemsBySlotId, { tier, weekIndex: week.weekIndex, weekday, childId });
     const runs = buildDayCellRuns(items, overrideByItemId);
     return new TableCell({
       width: cellWidth(widths, index + 1),

@@ -30,6 +30,9 @@ export function isAtHome(container) {
 }
 
 export function mountApp(container, { gate } = {}) {
+  // Asks the browser not to evict this site's data when space runs low. A no is fine: nothing changes.
+  navigator.storage?.persist?.().catch(() => {});
+
   function showRenderError(err) {
     container.textContent = '';
     const message = document.createElement('p');

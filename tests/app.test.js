@@ -26,6 +26,16 @@ describe('isAtHome', () => {
   });
 });
 
+it('開啟時請瀏覽器保留資料；瀏覽器拒絕也不影響使用', async () => {
+  const persist = vi.fn(async () => { throw new Error('no'); });
+  Object.defineProperty(navigator, 'storage', { value: { persist }, configurable: true });
+  const container = document.createElement('div');
+  mountApp(container);
+  await waitFor(() => isAtHome(container));
+  expect(persist).toHaveBeenCalledTimes(1);
+  delete navigator.storage;
+});
+
 describe('mountApp navigation', () => {
   beforeEach(async () => {
     await clearAllData();

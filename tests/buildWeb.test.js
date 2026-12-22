@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll } from 'vitest';
+import { describe, it, expect, beforeAll, vi } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import { readFileSync, existsSync } from 'node:fs';
 import { CENTERS } from '../src/centers.js';
@@ -34,6 +34,28 @@ describe('build-web', () => {
       expect(sw).toContain(`key.startsWith('c-form-site-${c.id}-')`);
       expect(sw).toContain("cache: 'reload'");
     }
+  });
+
+  // Runs the built worker's own fetch handler with a faked network and cache.
+  it.each([...CENTERS.map(c => `site/${c.id}/sw.js`), 'site/sw.js'])('%s：伺服器回錯誤頁時改用快取，錯誤頁不存進快取', async path => {
+    const handlers = {};
+    const put = vi.fn();
+    let networkOk = false;
+    const page = ok => ({ ok, clone: () => 'copy' });
+    const cached = { from: 'cache' };
+    new Function('self', 'caches', 'fetch', readFileSync(path, 'utf-8'))(
+      { addEventListener: (type, fn) => { handlers[type] = fn; }, location: new URL('https://x.test/app/sw.js') },
+      { match: async () => cached, open: async () => ({ put }) },
+      async () => page(networkOk),
+    );
+    const request = { method: 'GET', url: 'https://x.test/app/index.html' };
+    const respond = () => new Promise(resolve => handlers.fetch({ request, respondWith: resolve }));
+
+    expect(await respond()).toBe(cached);
+    expect(put).not.toHaveBeenCalled();
+    networkOk = true;
+    expect((await respond()).ok).toBe(true);
+    await vi.waitFor(() => expect(put).toHaveBeenCalledTimes(1));
   });
 
   it('puts the move notice at the old URL, sending people on to 育英', () => {

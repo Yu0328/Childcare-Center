@@ -70,16 +70,42 @@ export function wireSyncControls({
 
   // The conflict screen takes over the app area, then hands it back. It is the only part of sync
   // allowed to interrupt the teacher, and only for genuine same-field disagreements.
+  // Only a real popup counts: on a computer the add-forms are <dialog>s that stand open in the page.
+  const isModal = dialog => { try { return dialog.matches(':modal'); } catch { return false; } };
   async function resolveConflicts(conflicts) {
     if (!appContainer) return conflicts.map(conflict => ({ uid: conflict.uid, choice: 'local' }));
+    // Mid-edit (typed but unsaved, or a popup open): taking over the screen would throw that away.
+    // No answer leaves these records alone until the next sync.
+    if (hasUnsavedInput(document.body) || [...document.querySelectorAll('dialog[open]')].some(isModal)) return [];
     const choices = await renderConflictResolveView(appContainer, { conflicts });
     if (resumeApp) resumeApp();
     return choices;
   }
 
+  // 稍後再決定 holds until 立即同步 is pressed or the page reopens: the background sync runs every
+  // two minutes and must not ask each time.
+  let massDeletePutOff = false;
+  async function confirmMassDelete({ count, childNames }) {
+    if (massDeletePutOff) return 'later';
+    const who = childNames.length ? `，包含${childNames.slice(0, 5).join('、')}${childNames.length > 5 ? `等 ${childNames.length} 位幼兒` : ''}` : '';
+    const answer = await ask({
+      title: '雲端少了很多資料',
+      message: `雲端上有 ${count} 筆資料不見了${who}。這台裝置上都還在。\n\n如果是有人刻意刪除的，選「這台也刪除」；不確定的話，選「保留並傳回雲端」。`,
+      buttons: [
+        { label: '保留並傳回雲端', value: 'keep', primary: true },
+        { label: '這台也刪除', value: 'delete', danger: true },
+        { label: '稍後再決定', value: 'later' },
+      ],
+    });
+    if (answer === 'keep' || answer === 'delete') return answer;
+    massDeletePutOff = true;
+    return 'later';
+  }
+
   const engine = createEngine({
     drive,
     resolveConflicts,
+    confirmMassDelete,
     onStatus: status => header && header.update(status),
   });
 
@@ -94,6 +120,7 @@ export function wireSyncControls({
       onSignOut: () => signOutFlow(),
       onSyncNow: async () => {
         if (flowRunning) return;
+        massDeletePutOff = false;
         if (engine.getStatus().error === 'AUTH_EXPIRED') {
           try {
             await signInFlow();
@@ -360,7 +387,8 @@ export function wireSyncControls({
       if (answer !== 'signOut') return;
     } else {
       // Only a real account can be cleared, and only with nothing left to sync — clearing deletes the database.
-      const canClear = identity !== null && identity !== 'guest' && identity !== 'pending';
+      // Nor while the cloud is missing records this device may hold the only copy of.
+      const canClear = !engine.getStatus().deletesWaiting && identity !== null && identity !== 'guest' && identity !== 'pending';
       const answer = await ask({
         message: '要登出嗎？',
         buttons: [

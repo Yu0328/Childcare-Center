@@ -57,6 +57,11 @@ describe('formatSyncStatus', () => {
     expect(formatSyncStatus({ ...base, phase: 'format', error: 'FORMAT' })).toBe('雲端資料夾異常，已停止同步');
   });
 
+  it('有事等老師決定時，說明要做什麼', () => {
+    expect(formatSyncStatus({ ...base, conflictsWaiting: 2 })).toBe('有 2 筆資料要確認，請先儲存目前內容');
+    expect(formatSyncStatus({ ...base, deletesWaiting: 30 })).toBe('雲端少了 30 筆，請按立即同步確認');
+  });
+
   it('還沒同步過就沒有文字', () => {
     expect(formatSyncStatus({ ...base, phase: 'idle', textSyncedAt: null })).toBe('');
   });

@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { createSyncEngine } from '../src/sync/syncEngine.js';
 import { readSyncState } from '../src/storage/syncStateDb.js';
 import { addChild, addForm, addEntry, listChildren, listEntriesForForm, deleteChild, clearAllData } from '../src/storage/db.js';
+import { addParentReport, addHighlightEntry } from '../src/storage/parentReportDb.js';
 import { runRequest, putRecord } from '../src/storage/dbCore.js';
 import {
   AuthExpiredError, DriveFormatError, createDriveClient, MAX_CONCURRENCY, FIRST_SYNC_CONCURRENCY,
@@ -221,6 +222,99 @@ describe('runSync', () => {
     expect(children.map(c => c.name).sort()).toEqual(['本機改的', '雲端改的']);
     expect(children.every(c => c.needsReview === true)).toBe(true);
     expect(status.needsReview).toBe(2);
+  });
+
+  it('衝突沒拿到答案（老師正在打字，這輪先不問）時兩邊都不動，下次同步再問', async () => {
+    const child = await addChild({ name: '測試童', birthDate: '2024-01-01' });
+    const drive = fakeDrive();
+    const asked = [];
+    const engine = createSyncEngine({ drive, resolveConflicts: async conflicts => { asked.push(...conflicts); return []; } });
+    await engine.runSync();
+
+    const [fileId, file] = [...drive.files][0];
+    drive.files.set(fileId, {
+      ...file, hash: 'changed',
+      payload: { ...file.payload, name: '雲端改的', updatedAt: '2026-09-13T07:00:00.000Z' },
+    });
+    await putRecord('children', { ...child, name: '本機改的' });
+
+    expect((await engine.runSync()).conflictsWaiting).toBe(1);
+    expect((await listChildren())[0].name).toBe('本機改的');
+    expect(drive.files.get(fileId).payload.name).toBe('雲端改的');
+    await engine.runSync();
+    expect(asked).toHaveLength(2);
+  });
+
+  describe('雲端一次少了很多筆', () => {
+    async function syncedChildren(total, removed, options) {
+      const children = [];
+      for (let i = 0; i < total; i += 1) children.push(await addChild({ name: `測試${i}`, birthDate: '2024-01-01' }));
+      const drive = fakeDrive();
+      const engine = createSyncEngine({ drive, resolveConflicts: async () => [], ...options });
+      await engine.runSync();
+      for (const fileId of [...drive.files.keys()].slice(0, removed)) drive.files.delete(fileId);
+      return { drive, engine, children };
+    }
+
+    it('先問，老師還沒決定時一筆都不刪，也不傳回雲端', async () => {
+      const confirmMassDelete = vi.fn(async () => 'later');
+      const { drive, engine } = await syncedChildren(25, 25, { confirmMassDelete });
+      const status = await engine.runSync();
+      expect(confirmMassDelete).toHaveBeenCalledWith({ count: 25, childNames: expect.arrayContaining(['測試0', '測試24']) });
+      expect(await listChildren()).toHaveLength(25);
+      expect(drive.files.size).toBe(0);
+      expect(status.deletesWaiting).toBe(25);
+    });
+
+    it('選「刪除」就照刪', async () => {
+      const { engine } = await syncedChildren(25, 25, { confirmMassDelete: async () => 'delete' });
+      expect((await engine.runSync()).deletesWaiting).toBe(0);
+      expect(await listChildren()).toHaveLength(0);
+    });
+
+    it('選「保留」就傳回雲端，之後不再問', async () => {
+      const confirmMassDelete = vi.fn(async () => 'keep');
+      const { drive, engine } = await syncedChildren(25, 25, { confirmMassDelete });
+      await engine.runSync();
+      expect(await listChildren()).toHaveLength(25);
+      expect(drive.files.size).toBe(25);
+      await engine.runSync();
+      expect(confirmMassDelete).toHaveBeenCalledTimes(1);
+    });
+
+    it('選「保留」時，雲端也不見了的照片會重新上傳', async () => {
+      const { drive, engine } = await syncedChildren(24, 24, { confirmMassDelete: async () => 'keep' });
+      const report = await addParentReport({ childId: (await listChildren())[0].id, tier: 'Ⅳ', period: '115年01月' });
+      await addHighlightEntry({
+        reportId: report.id, caption: '', photos: [{ photoUid: 'p1', blob: new Blob(['x'], { type: 'image/jpeg' }), width: 1, height: 1 }],
+      });
+      drive.uploadPhoto = vi.fn(async () => ({ fileId: 'photo-file' }));
+      const quiet = createSyncEngine({ drive, resolveConflicts: async () => [], confirmMassDelete: async () => 'later' });
+      await quiet.runSync();
+      expect(drive.uploadPhoto).toHaveBeenCalledTimes(1);
+      drive.files.clear();
+      await engine.runSync();
+      expect(drive.uploadPhoto).toHaveBeenCalledTimes(2);
+    });
+
+    it('少量刪除（別台裝置的平常刪除）不問，直接照做', async () => {
+      const confirmMassDelete = vi.fn();
+      const { engine } = await syncedChildren(25, 3, { confirmMassDelete });
+      await engine.runSync();
+      expect(confirmMassDelete).not.toHaveBeenCalled();
+      expect(await listChildren()).toHaveLength(22);
+    });
+
+    it('別台裝置傳回後雲端檔案換了編號，之後的修改寫進新檔案', async () => {
+      const { drive, engine, children } = await syncedChildren(1, 0, {});
+      const [[oldId, file]] = [...drive.files];
+      drive.files.delete(oldId);
+      drive.files.set('file-restored', file);
+      await putRecord('children', { ...children[0], name: '改名' });
+      await engine.runSync();
+      expect([...drive.files.keys()]).toEqual(['file-restored']);
+      expect(drive.files.get('file-restored').payload.name).toBe('改名');
+    });
   });
 
   it('登入失效時停下來並回報 auth 狀態', async () => {

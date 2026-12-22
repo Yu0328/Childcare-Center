@@ -70,6 +70,19 @@ describe('generateMonthlyPlanDocxBlob', () => {
     expect(tables[1]).toContain('補課活動');
   });
 
+  it('同一天有兩個格子時，兩格的活動都印出來', async () => {
+    const plan = { id: 1, period: '115年06月', childIds: [10], childTiers: { 10: 'Ⅴ' } };
+    const slots = [5, 6].map(id => ({ id, planId: 1, tier: 'Ⅴ', weekIndex: 1, weekday: 3 }));
+    const itemsBySlotId = { 5: [{ id: 1, activityName: '第一格活動', childId: 10 }], 6: [{ id: 2, activityName: '第二格活動', childId: 10 }] };
+    const blob = await generateMonthlyPlanDocxBlob({
+      plan, children: [{ id: 10, name: '趙萬竑', birthDate: '2024-07-01' }], slots, itemsBySlotId, overrides: [],
+    });
+    const zip = await JSZip.loadAsync(new Uint8Array(await blob.arrayBuffer()));
+    const body = await zip.file('word/document.xml').async('text');
+    expect(body).toContain('第一格活動');
+    expect(body).toContain('第二格活動');
+  });
+
   it('第二位幼兒起每張表都從新的一頁開始，第一張表前沒有分頁', async () => {
     const plan = { id: 1, period: '115年06月', childIds: [10, 11, 12], childTiers: { 10: 'Ⅴ', 11: 'Ⅴ', 12: 'Ⅴ' } };
     const children = [10, 11, 12].map(id => ({ id, name: `幼兒${id}`, birthDate: '2024-07-01' }));

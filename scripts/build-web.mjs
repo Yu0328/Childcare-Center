@@ -150,6 +150,8 @@ self.addEventListener('fetch', event => {
   event.respondWith(
     fetch(event.request)
       .then(response => {
+        // An error page (a 404 mid-deploy) must not replace the good copy, nor be shown while one exists.
+        if (!response.ok) return caches.match(event.request).then(cached => cached || response);
         const copy = response.clone();
         caches.open(CACHE_NAME).then(cache => cache.put(event.request, copy));
         return response;

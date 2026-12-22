@@ -201,6 +201,49 @@ describe('wireSyncControls', () => {
     expect(runSync).toHaveBeenCalledTimes(2);
   });
 
+  // Signed in, with the engine's callbacks at hand.
+  async function connected(ask) {
+    let config;
+    const runSync = vi.fn(async () => idleStatus);
+    await wire({
+      clientId: 'test', syncSlot, ask,
+      createAuth: fakeAuthFactory(), createDrive: () => ({}),
+      createEngine: c => { config = c; return fakeEngine({ runSync }); },
+    }).gate(container, { onDone: enterHome });
+    await clickSignIn(container, syncSlot);
+    return config;
+  }
+
+  it('有打到一半還沒存的內容時，衝突這輪先不問，不把編輯畫面換掉', async () => {
+    const { resolveConflicts } = await connected(fakeAsk());
+    typedButUnsaved();
+    expect(await resolveConflicts([{ uid: 'u1', store: 'children', fields: [], localPayload: {}, cloudPayload: {} }])).toEqual([]);
+    expect(container.querySelector('input').value).toBe('b');
+  });
+
+  it('有彈出視窗開著時，衝突也先不問', async () => {
+    const { resolveConflicts } = await connected(fakeAsk());
+    const dialog = document.createElement('dialog');
+    document.body.append(dialog);
+    dialog.showModal();
+    dialog.matches = selector => selector === ':modal'; // jsdom doesn't know :modal
+    expect(await resolveConflicts([{ uid: 'u1', store: 'children', fields: [], localPayload: {}, cloudPayload: {} }])).toEqual([]);
+    dialog.remove();
+  });
+
+  it('雲端少了很多筆時問老師；選稍後就不再自動跳，按「立即同步」才再問', async () => {
+    const ask = fakeAsk(['later', 'keep']);
+    const { confirmMassDelete } = await connected(ask);
+    const missing = { count: 120, childNames: ['小美', '小安'] };
+    expect(await confirmMassDelete(missing)).toBe('later');
+    expect(ask.messages()[0]).toContain('120 筆');
+    expect(ask.messages()[0]).toContain('小美、小安');
+    expect(await confirmMassDelete(missing)).toBe('later');
+    expect(ask).toHaveBeenCalledTimes(1);
+    syncSlot.querySelector('[data-action="sync-now"]').click();
+    expect(await confirmMassDelete(missing)).toBe('keep');
+  });
+
   it('登入逾時（登入已失效）時，「立即同步」按鈕變成「重新登入」，點了會重新登入再同步', async () => {
     // Google 的存取權杖大約一小時就過期，背景自動續用沒有使用者點擊、常被瀏覽器擋掉，於是標題列顯示
     // 「登入已失效，請重新登入」——但 google 模式的標題列原本只有「立即同步」跟「登出」，沒有地方可以

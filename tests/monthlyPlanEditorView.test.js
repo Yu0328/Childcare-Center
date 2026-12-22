@@ -4,6 +4,7 @@ import {
   addMonthlyCoursePlan, getOrCreatePlanSlot, addPlanSlotItem, setChildItemOverride, listPlanSlotItems,
   listChildItemOverridesForPlan, getMonthlyCoursePlan,
 } from '../src/storage/monthlyPlanDb.js';
+import { addRecord } from '../src/storage/dbCore.js';
 import { renderMonthlyPlanEditorView } from '../src/ui/monthlyPlanEditorView.js';
 import { generateMonthlyPlanDocxBlob } from '../src/export/monthlyPlanDocxExport.js';
 import { waitFor } from './helpers.js';
@@ -43,6 +44,21 @@ describe('monthlyPlanEditorView: rendering', () => {
       `.monthly-calendar__day[data-child-id="${child.id}"][data-week-index="1"][data-weekday="${weekday}"]`
     ).classList.contains('monthly-calendar__day--preset');
     expect([1, 2, 3, 4, 5].map(preset)).toEqual([true, true, false, false, true]);
+  });
+
+  // Two devices each open the same empty day before syncing: after sync the day has two slots.
+  it('同一天有兩個格子（兩台裝置各建一個）時，兩邊的活動都看得到，也都能在面板編輯', async () => {
+    const first = await getOrCreatePlanSlot({ planId: plan.id, tier: 'Ⅴ', weekIndex: 1, weekday: 3 });
+    const second = await addRecord('planSlots', { planId: plan.id, tier: 'Ⅴ', weekIndex: 1, weekday: 3 });
+    await addPlanSlotItem({ slotId: first.id, activityName: '這台的活動', childId: child.id });
+    const other = await addPlanSlotItem({ slotId: second.id, activityName: '另一台的活動', childId: child.id });
+
+    await renderMonthlyPlanEditorView(container, { plan, onBack: vi.fn() });
+    const cell = container.querySelector(`.monthly-calendar__day[data-child-id="${child.id}"][data-week-index="1"][data-weekday="3"]`);
+    expect(cell.textContent).toContain('這台的活動');
+    expect(cell.textContent).toContain('另一台的活動');
+    cell.click();
+    await waitFor(() => container.querySelector(`[data-edit-item="${other.id}"]`));
   });
 
   it('renders one calendar section per child, with the child\'s name visible', async () => {

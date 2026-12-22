@@ -31,6 +31,8 @@ export function formatSyncStatus(status) {
   if (status.photoPending > 0) {
     return `照片同步失敗（剩 ${status.photoPending} 張）`;
   }
+  if (status.conflictsWaiting > 0) return `有 ${status.conflictsWaiting} 筆資料要確認，請先儲存目前內容`;
+  if (status.deletesWaiting > 0) return `雲端少了 ${status.deletesWaiting} 筆，請按立即同步確認`;
   if (status.error === 'NETWORK') return '同步失敗，稍後會自動重試';
   if (status.textSyncedAt) return `上次同步：${clockTime(status.textSyncedAt)}`;
   return '';
@@ -46,7 +48,7 @@ const PERSISTENT_ERRORS = new Set(['AUTH_EXPIRED', 'FORMAT']);
 // partial photo failure), green once a sync has actually succeeded, or no light before the first sync.
 function syncLightState(status) {
   if (status.phase === 'syncing') return 'syncing';
-  if (status.error || status.photoPending > 0) return 'error';
+  if (status.error || status.photoPending > 0 || status.conflictsWaiting > 0 || status.deletesWaiting > 0) return 'error';
   if (status.textSyncedAt) return 'ok';
   return null;
 }

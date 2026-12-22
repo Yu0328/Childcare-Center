@@ -176,6 +176,8 @@ export async function exportBackup(onProgress) {
   return parts;
 }
 
+// The importers below skip any record whose parent isn't in the file: it would show nowhere in the
+// app, and sync could never place it on another device.
 async function importV1Or2Children(data) {
   const childIdMap = new Map();
   for (const child of data.children) {
@@ -187,6 +189,7 @@ async function importV1Or2Children(data) {
 
   const formIdMap = new Map();
   for (const form of data.forms) {
+    if (!childIdMap.has(form.childId)) continue;
     const created = await addForm({
       childId: childIdMap.get(form.childId), tier: form.tier, period: form.period,
       uid: form.uid, updatedAt: form.updatedAt,
@@ -195,12 +198,14 @@ async function importV1Or2Children(data) {
   }
 
   for (const entry of data.entries) {
+    if (!formIdMap.has(entry.formId)) continue;
     await addEntry({
       formId: formIdMap.get(entry.formId),
       indicatorCode: entry.indicatorCode,
       date: entry.date,
       status: entry.status ?? (entry.achieved ? 'developed' : 'developing'),
       note: entry.note,
+      activityName: entry.activityName,
       uid: entry.uid,
       updatedAt: entry.updatedAt,
       createdAt: entry.createdAt,
@@ -213,6 +218,7 @@ async function importV1Or2Children(data) {
 async function importParentReports(data, childIdMap) {
   const reportIdMap = new Map();
   for (const report of data.parentReports ?? []) {
+    if (!childIdMap.has(report.childId)) continue;
     const created = await addParentReport({
       childId: childIdMap.get(report.childId), tier: report.tier, period: report.period,
       uid: report.uid, updatedAt: report.updatedAt,
@@ -222,6 +228,7 @@ async function importParentReports(data, childIdMap) {
 
   const entryIdMap = new Map();
   for (const entry of data.coursePlanEntries ?? []) {
+    if (!reportIdMap.has(entry.reportId)) continue;
     const created = await addCoursePlanEntry({
       reportId: reportIdMap.get(entry.reportId),
       indicatorCode: entry.indicatorCode,
@@ -235,6 +242,7 @@ async function importParentReports(data, childIdMap) {
   }
 
   for (const occurrence of data.courseOccurrences ?? []) {
+    if (!entryIdMap.has(occurrence.entryId)) continue;
     await addCourseOccurrence({
       entryId: entryIdMap.get(occurrence.entryId),
       date: occurrence.date,
@@ -249,10 +257,11 @@ async function importParentReports(data, childIdMap) {
   }
 
   for (const record of data.developmentRecordEntries ?? []) {
+    if (!reportIdMap.has(record.reportId)) continue;
     await addDevelopmentRecordEntry({
       reportId: reportIdMap.get(record.reportId),
       domain: record.domain,
-      courseEntryIds: record.courseEntryIds.map(id => entryIdMap.get(id)),
+      courseEntryIds: record.courseEntryIds.map(id => entryIdMap.get(id)).filter(id => id !== undefined),
       narrative: record.narrative,
       uid: record.uid,
       updatedAt: record.updatedAt,
@@ -261,6 +270,7 @@ async function importParentReports(data, childIdMap) {
   }
 
   for (const observation of data.behaviorObservations ?? []) {
+    if (!reportIdMap.has(observation.reportId)) continue;
     await addBehaviorObservation({
       reportId: reportIdMap.get(observation.reportId),
       title: observation.title,
@@ -272,6 +282,7 @@ async function importParentReports(data, childIdMap) {
   }
 
   for (const highlight of data.highlightEntries ?? []) {
+    if (!reportIdMap.has(highlight.reportId)) continue;
     const photos = highlight.photos.map(photo => ({
       photoUid: photo.photoUid,
       blob: base64ToBlob(photo.base64, photo.type),
@@ -306,6 +317,7 @@ async function importMonthlyCoursePlans(data, childIdMap) {
 
   const slotIdMap = new Map();
   for (const slot of data.planSlots ?? []) {
+    if (!planIdMap.has(slot.planId)) continue;
     const created = await getOrCreatePlanSlot({
       planId: planIdMap.get(slot.planId), tier: slot.tier, weekIndex: slot.weekIndex, weekday: slot.weekday,
       uid: slot.uid, updatedAt: slot.updatedAt,
@@ -319,6 +331,7 @@ async function importMonthlyCoursePlans(data, childIdMap) {
     // guard as childIds/childTiers above). A shared item has no childId and passes straight through.
     const childId = item.childId === undefined ? undefined : childIdMap.get(item.childId);
     if (item.childId !== undefined && childId === undefined) continue;
+    if (!slotIdMap.has(item.slotId)) continue;
     const created = await addPlanSlotItem({
       slotId: slotIdMap.get(item.slotId), indicatorCode: item.indicatorCode, activityName: item.activityName, indicatorText: item.indicatorText,
       childId, uid: item.uid, updatedAt: item.updatedAt,
@@ -329,7 +342,7 @@ async function importMonthlyCoursePlans(data, childIdMap) {
   for (const override of data.childItemOverrides ?? []) {
     const childId = childIdMap.get(override.childId);
     if (childId === undefined) continue; // same dead-child guard as childIds/childTiers above
-    if (!itemIdMap.has(override.itemId)) continue; // its 個別項目 was dropped just above
+    if (!itemIdMap.has(override.itemId) || !planIdMap.has(override.planId)) continue; // its item or plan isn't here
     await setChildItemOverride({
       planId: planIdMap.get(override.planId),
       childId,
@@ -347,8 +360,8 @@ const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/;
 
 // Import clears every store before writing, so anything that would only throw mid-write (a missing
 // array, a non-array where .map runs, a photo that won't decode) is caught here, while the old
-// data is still there. Dangling foreign keys are deliberately not checked: the importers already
-// tolerate them, and rejecting them would block restoring older backups that import fine today.
+// data is still there. Dangling foreign keys are deliberately not checked: the importers skip
+// those records, and rejecting them would block restoring older backups that import fine today.
 function validateBackupShape(data) {
   const fail = key => { throw new Error(`備份檔內容不完整（${key}），目前資料沒有被動到`); };
   const records = (key, required = false) => {
