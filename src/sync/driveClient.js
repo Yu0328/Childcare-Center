@@ -19,9 +19,13 @@ export const FIRST_SYNC_CONCURRENCY = 16;
 
 const FILES_URL = 'https://www.googleapis.com/drive/v3/files';
 const UPLOAD_URL = 'https://www.googleapis.com/upload/drive/v3/files';
+const CHANGES_URL = 'https://www.googleapis.com/drive/v3/changes';
 const FOLDER_MIME = 'application/vnd.google-apps.folder';
 // A half-dead connection can leave fetch hanging for minutes; sign-in waits behind a 處理中 cover meanwhile.
 const REQUEST_TIMEOUT_MS = 30000;
+// Between full listings only the changes are asked for; this bounds how long a change Google never
+// reported could go unnoticed.
+const FULL_LISTING_EVERY_MS = 60 * 60 * 1000;
 
 // Thrown when the cloud folder is not shaped the way this app left it (manifest deleted, or a
 // formatVersion from a newer build). Everything stops: guessing whether the remaining files are
@@ -52,7 +56,23 @@ export async function mapWithConcurrency(items, limit, worker) {
 }
 
 export function createDriveClient({ auth, fetchImpl = (...args) => fetch(...args) }) {
+  // The last full listing, kept up to date by Drive's change feed and by this client's own writes:
+  // { account, folderId, manifestId, files: Map(fileId -> appProperties), token, listedAt, polledAt }.
+  // In memory only, so every opening of the page starts from a full listing.
+  let listing = null;
+  const forgetListing = () => { listing = null; };
+
   async function request(url, options = {}) {
+    try {
+      return await send(url, options);
+    } catch (error) {
+      // A write that failed here may still have reached Drive; only a full listing can tell.
+      if (options.method) forgetListing();
+      throw error;
+    }
+  }
+
+  async function send(url, options) {
     const token = await auth.getAccessToken();
     // Uploads are left without a limit: a big photo on a slow line can legitimately take longer.
     // setTimeout + controller rather than AbortSignal.timeout, which Safari 15 lacks.
@@ -133,7 +153,58 @@ export function createDriveClient({ auth, fetchImpl = (...args) => fetch(...args
   const listFolders = () =>
     listQuery(`name='${FOLDER_NAME}' and mimeType='${FOLDER_MIME}' and trashed=false`, { orderBy: 'createdTime' });
 
+  // Brings the kept listing up to date. False when there is none to trust, and the folder has to be
+  // looked up and listed in full.
+  async function pollChanges() {
+    if (!listing || listing.account !== auth.account?.() || Date.now() - listing.listedAt >= FULL_LISTING_EVERY_MS) {
+      forgetListing();
+      return false;
+    }
+    const { folderId, manifestId, files } = listing;
+    const fields = 'nextPageToken,newStartPageToken,changes(fileId,removed,file(name,mimeType,trashed,parents,appProperties))';
+    try {
+      let pageToken = listing.token;
+      let polledAt = null;
+      let next;
+      do {
+        const response = await request(
+          `${CHANGES_URL}?pageToken=${encodeURIComponent(pageToken)}&spaces=drive&pageSize=1000&fields=${encodeURIComponent(fields)}`
+        );
+        polledAt = polledAt || response.headers.get('Date');
+        const body = await response.json();
+        for (const { fileId, removed, file } of body.changes || []) {
+          const gone = removed || !file || file.trashed;
+          const folderChanged = fileId === folderId
+            ? gone || file.name !== FOLDER_NAME
+            : !gone && file.mimeType === FOLDER_MIME && file.name === FOLDER_NAME;
+          // The folder or its manifest is no longer what was checked: check again from the start.
+          if (folderChanged || fileId === manifestId) {
+            forgetListing();
+            return false;
+          }
+          if (gone || !(file.parents || []).includes(folderId)) files.delete(fileId);
+          else files.set(fileId, file.appProperties || {});
+        }
+        next = body.nextPageToken;
+        pageToken = next || body.newStartPageToken;
+        if (!pageToken) throw new Error('DRIVE_410');
+      } while (next);
+      listing.token = pageToken;
+      listing.polledAt = polledAt || new Date().toISOString();
+      return true;
+    } catch (error) {
+      // Refused rather than unreachable: do without the change feed. A sign-in that really ended
+      // fails the full listing too, and is reported from there.
+      if (error instanceof AuthExpiredError || /^DRIVE_4(?!03|08|29)/.test(error.message)) {
+        forgetListing();
+        return false;
+      }
+      throw error;
+    }
+  }
+
   async function ensureFolder() {
+    if (await pollChanges()) return listing.folderId;
     let found = await listFolders();
     if (found.length === 0) {
       const created = await request(`${FILES_URL}?fields=id`, {
@@ -172,9 +243,37 @@ export function createDriveClient({ auth, fetchImpl = (...args) => fetch(...args
     return folderId;
   }
 
-  async function listCloud(folderId) {
+  function readListing(files) {
     const records = new Map();
     const photos = new Map();
+    for (const [fileId, props] of files) {
+      if (props.cformPhotoUid) {
+        photos.set(props.cformPhotoUid, { fileId });
+      } else if (props.cformUid) {
+        records.set(props.cformUid, { store: props.cformStore, hash: props.cformHash, fileId });
+      }
+      // Anything else (the manifest, or a file the teacher dropped in herself) is ignored.
+    }
+    return { records, photos };
+  }
+
+  // `partial`: built from the change feed, not a full listing. A file missing from it must be
+  // confirmed (forgetListing, then list again) before anything here is deleted.
+  async function listCloud(folderId) {
+    if (listing?.polledAt && listing.folderId === folderId) {
+      const cloudNow = listing.polledAt;
+      listing.polledAt = null; // good for the one sync whose ensureFolder just asked
+      return { ...readListing(listing.files), cloudNow, partial: true };
+    }
+
+    forgetListing();
+    const account = auth.account?.();
+    // Asked before listing, so a change made while the pages are read is seen again, not missed.
+    const token = await request(`${CHANGES_URL}/startPageToken?fields=startPageToken`)
+      .then(async response => (await response.json()).startPageToken)
+      .catch(() => null); // no change feed: every sync lists in full
+    const files = new Map();
+    let manifestId = null;
     let pageToken = '';
     let cloudNow = null;
 
@@ -191,18 +290,22 @@ export function createDriveClient({ auth, fetchImpl = (...args) => fetch(...args
       const body = await response.json();
 
       for (const file of body.files || []) {
-        const props = file.appProperties || {};
-        if (props.cformPhotoUid) {
-          photos.set(props.cformPhotoUid, { fileId: file.id });
-        } else if (props.cformUid) {
-          records.set(props.cformUid, { store: props.cformStore, hash: props.cformHash, fileId: file.id });
-        }
-        // Anything else (the manifest, or a file the teacher dropped in herself) is ignored.
+        files.set(file.id, file.appProperties || {});
+        if (file.name === MANIFEST_NAME) manifestId = file.id;
       }
       pageToken = body.nextPageToken || '';
     } while (pageToken);
 
-    return { records, photos, cloudNow: cloudNow || new Date().toISOString() };
+    if (token && manifestId) {
+      listing = { account, folderId, manifestId, files, token, listedAt: Date.now(), polledAt: null };
+    }
+    return { ...readListing(files), cloudNow: cloudNow || new Date().toISOString(), partial: false };
+  }
+
+  // Own writes go straight into the kept listing: the change feed may report them late, and a record
+  // just uploaded but not listed would look deleted by another device.
+  function rememberUpload(folderId, fileId, appProperties) {
+    if (listing?.folderId === folderId) listing.files.set(fileId, appProperties);
   }
 
   // The content hash rides along in appProperties so one files.list answers "what changed" for
@@ -218,6 +321,7 @@ export function createDriveClient({ auth, fetchImpl = (...args) => fetch(...args
     const id = await multipartUpload({
       metadata, body: JSON.stringify(payload), contentType: 'application/json', fileId,
     });
+    rememberUpload(folderId, id, metadata.appProperties);
     return { fileId: id };
   }
 
@@ -232,6 +336,7 @@ export function createDriveClient({ auth, fetchImpl = (...args) => fetch(...args
     const id = await multipartUpload({
       metadata, body: blob, contentType: blob.type || 'image/jpeg', fileId,
     });
+    rememberUpload(folderId, id, metadata.appProperties);
     return { fileId: id };
   }
 
@@ -245,6 +350,7 @@ export function createDriveClient({ auth, fetchImpl = (...args) => fetch(...args
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ trashed: true }),
     });
+    listing?.files.delete(fileId);
   }
 
   // A folder someone else shared with this account must not be written into as if it were ours.
@@ -259,5 +365,5 @@ export function createDriveClient({ auth, fetchImpl = (...args) => fetch(...args
     }
   }
 
-  return { ownsFolder, ensureFolder, listCloud, uploadRecord, downloadRecord, uploadPhoto, downloadPhoto, trashFile };
+  return { ownsFolder, ensureFolder, listCloud, forgetListing, uploadRecord, downloadRecord, uploadPhoto, downloadPhoto, trashFile };
 }

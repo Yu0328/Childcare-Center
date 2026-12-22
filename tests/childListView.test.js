@@ -1,3 +1,4 @@
+import '../src/word.js'; // loaded up front: its first load can outlast waitFor's one second
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { clearAllData, addChild, listChildren } from '../src/storage/db.js';
 import { renderChildListView } from '../src/ui/childListView.js';

@@ -1,5 +1,5 @@
 import { DOMAINS } from '../data/indicators.js';
-import { toRocDate } from '../export/docxShared.js';
+import { toRocDate } from '../export/rocDate.js';
 import { validCaptionGroups, groupPhotoLabels } from './highlightCaptions.js';
 
 // Words a parent reading the exported file at month's end can't pin to a date — see

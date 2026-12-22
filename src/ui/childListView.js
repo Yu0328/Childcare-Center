@@ -2,15 +2,14 @@ import { addChild, listChildren, deleteChild, listFormsForChild } from '../stora
 import { listParentReportsForChild } from '../storage/parentReportDb.js';
 import { escapeHtml } from './escapeHtml.js';
 import { headerButtonLabel } from './headerButtonLabel.js';
-import { parseDocxImport } from '../import/docxImport.js';
+import { loadWord } from './loadWord.js';
 import { renderImportPreviewView } from './importPreviewView.js';
-import { parseParentReportDocxImport } from '../import/parentReportDocxImport.js';
 import { renderParentReportImportPreviewView } from './parentReportImportPreviewView.js';
 import { birthDateSelectsHtml, wireBirthDateSelects, parseBirthDateSelects } from './birthDateField.js';
 import { processImportQueue } from './importQueue.js';
 import { keepScroll } from './keepScroll.js';
 import { calculateAgeInMonths, todayIsoDate } from '../domain/ageTier.js';
-import { toRocDate } from '../export/docxShared.js';
+import { toRocDate } from '../export/rocDate.js';
 import { wireScrollShade } from './scrollShade.js';
 import { formPopupMarkup, wireFormPopup } from './formPopup.js';
 import { oneAtATime } from './oneAtATime.js';
@@ -159,7 +158,7 @@ export async function renderChildListView(
       // backToList's re-render replaces this whole container's markup — including this very
       // fileInput element — with a fresh one, so there's no stale selection left to clear here.
       await processImportQueue(fileInput.files, {
-        parseFn: parseParentReportDocxImport,
+        parseFn: async file => (await loadWord()).parseParentReportDocxImport(file),
         renderPreview: renderParentReportImportPreviewView,
         container,
         backToList: () => renderChildListView(container, { onSelectChild, confirmDelete, onBack, reportType }),
@@ -172,7 +171,7 @@ export async function renderChildListView(
     fileInput.addEventListener('change', async () => {
       if (fileInput.files.length === 0) return;
       await processImportQueue(fileInput.files, {
-        parseFn: parseDocxImport,
+        parseFn: async file => (await loadWord()).parseDocxImport(file),
         renderPreview: renderImportPreviewView,
         container,
         backToList: () => renderChildListView(container, { onSelectChild, confirmDelete, onBack, reportType }),

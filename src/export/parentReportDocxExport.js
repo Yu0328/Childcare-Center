@@ -8,8 +8,9 @@ import { downloadBlob } from './downloadBlob.js';
 import { blobToArrayBuffer } from '../storage/dbCore.js';
 import {
   FONT, DEFAULT_TEXT_SIZE, PAGE_SIZE, HEADER_ICON_EMU, EMU_PER_PIXEL,
-  textParagraph, textParagraphs, emptyParagraph, headerIconRunBehindText, toRocDate,
+  textParagraph, textParagraphs, emptyParagraph, headerIconRunBehindText,
 } from './docxShared.js';
+import { toRocDate } from './rocDate.js';
 import { calculateAgeInMonths } from '../domain/ageTier.js';
 import { validCaptionGroups } from '../domain/highlightCaptions.js';
 import { CENTER } from '../centers.js';

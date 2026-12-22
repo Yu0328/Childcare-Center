@@ -35,6 +35,10 @@ export function createFakeDrive() {
   const files = new Map();
   const unhandled = [];
   let next = 1;
+  // Every change in order, by file id; a page token is a position in it.
+  const changes = [];
+  const settings = { pageSize: 1000 };
+  const touch = id => changes.push(id);
 
   function create(meta, content = Buffer.alloc(0)) {
     const id = `fake-${next++}`;
@@ -42,6 +46,7 @@ export function createFakeDrive() {
       id, name: meta.name || '', mimeType: meta.mimeType || '', parents: meta.parents || [],
       appProperties: meta.appProperties || {}, trashed: false, content, created: id,
     });
+    touch(id);
     return id;
   }
 
@@ -51,6 +56,7 @@ export function createFakeDrive() {
     if (meta.trashed !== undefined) f.trashed = meta.trashed;
     if (meta.appProperties) f.appProperties = { ...f.appProperties, ...meta.appProperties };
     if (content) f.content = content;
+    touch(id);
   }
 
   function handle({ method, url, headers, body }) {
@@ -60,6 +66,18 @@ export function createFakeDrive() {
     const id = idMatch && decodeURIComponent(idMatch[1]);
     const known = u.hostname === 'www.googleapis.com';
 
+    if (known && u.pathname === '/drive/v3/changes/startPageToken') {
+      return json(200, { startPageToken: String(changes.length) });
+    }
+    if (known && u.pathname === '/drive/v3/changes') {
+      const from = Number(u.searchParams.get('pageToken'));
+      const to = Math.min(from + settings.pageSize, changes.length);
+      const page = [...new Set(changes.slice(from, to))].map(fileId => {
+        const { content, created, ...file } = files.get(fileId);
+        return { fileId, removed: false, file };
+      });
+      return json(200, { changes: page, ...(to < changes.length ? { nextPageToken: String(to) } : { newStartPageToken: String(to) }) });
+    }
     if (known && u.pathname === FILES && method === 'GET') {
       const test = matcher(u.searchParams.get('q') || '');
       if (test) {
@@ -91,5 +109,5 @@ export function createFakeDrive() {
     return json(501, { error: { message: 'not handled by fake Drive' } });
   }
 
-  return { handle, files, unhandled, FOLDER_MIME };
+  return { handle, files, unhandled, FOLDER_MIME, touch, set pageSize(n) { settings.pageSize = n; } };
 }

@@ -2,8 +2,8 @@ import { captureDrafts, restoreDrafts } from './unsavedInput.js';
 import { defaultDateInPeriod } from './periodFields.js';
 import { getIndicatorsForTier, tierFormLabel, previousTier, getIndicator } from '../data/indicators.js';
 import { addEntry, deleteEntry, listEntriesForForm, listFormsForChild, updateEntry, updateForm } from '../storage/db.js';
-import { generateDocxBlob, downloadDocx } from '../export/docxExport.js';
-import { toRocDate } from '../export/docxShared.js';
+import { loadWord } from './loadWord.js';
+import { toRocDate } from '../export/rocDate.js';
 import { escapeHtml } from './escapeHtml.js';
 import { headerButtonLabel } from './headerButtonLabel.js';
 import { keepScroll } from './keepScroll.js';
@@ -307,6 +307,7 @@ export async function renderFormEditorView(
     const errorEl = container.querySelector('[data-error="export"]');
     try {
       const freshEntries = await listEntriesForForm(form.id);
+      const { generateDocxBlob, downloadDocx } = await loadWord();
       const blob = await generateDocxBlob({
         child, form, indicators,
         entries: freshEntries,

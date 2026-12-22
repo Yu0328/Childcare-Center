@@ -1,7 +1,7 @@
 import { findExistingChild } from '../domain/findExistingChild.js';
 import { addChild, listChildren, addForm, addEntry } from '../storage/db.js';
 import { TIERS } from '../data/indicators.js';
-import { toRocDate } from '../export/docxShared.js';
+import { toRocDate } from '../export/rocDate.js';
 import { escapeHtml } from './escapeHtml.js';
 import { birthDateSelectsHtml, wireBirthDateSelects, parseBirthDateSelects } from './birthDateField.js';
 import { headerButtonLabel } from './headerButtonLabel.js';

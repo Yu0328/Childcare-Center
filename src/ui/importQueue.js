@@ -1,4 +1,5 @@
 import { showToast } from './toast.js';
+import { WORD_NOT_LOADED } from './loadWord.js';
 
 // Processes a multi-file selection one at a time: parses the next file, shows its own
 // preview/confirm screen, and — whether the user confirms or cancels that one — moves on to
@@ -13,6 +14,7 @@ import { showToast } from './toast.js';
 // Says why a file was skipped, so the teacher knows what to do about it.
 function skipReason(file, err) {
   if (/\.doc$/i.test(file.name)) return '舊版 .doc 檔，請用 Word 另存為 .docx 再匯入';
+  if (err?.message === WORD_NOT_LOADED) return WORD_NOT_LOADED;
   if (err?.message === '無法辨識檔案類型') return '看不出是哪一種表單';
   return '檔案可能已損壞，或不是 Word 的 .docx 檔';
 }

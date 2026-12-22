@@ -17,7 +17,7 @@ import { escapeHtml } from './escapeHtml.js';
 import { loadIndicatorProgress } from '../domain/indicatorProgress.js';
 import { headerButtonLabel } from './headerButtonLabel.js';
 import { isMobile, fabIconHtml, nestedEntryFormDialog, wireNestedEntryForm, wireFabDrag, lockBodyScroll, unlockBodyScroll, closeOnBackdropClick } from './formPopup.js';
-import { generateMonthlyPlanDocxBlob } from '../export/monthlyPlanDocxExport.js';
+import { loadWord } from './loadWord.js';
 import { downloadBlob } from '../export/downloadBlob.js';
 import { oneAtATime } from './oneAtATime.js';
 import { discardInput } from './unsavedInput.js';
@@ -428,6 +428,7 @@ export async function renderMonthlyPlanEditorView(
   container.querySelector('[data-action="export-docx"]').addEventListener('click', oneAtATime(async () => {
     const errorEl = container.querySelector('[data-error="export"]');
     try {
+      const { generateMonthlyPlanDocxBlob } = await loadWord();
       const blob = await generateMonthlyPlanDocxBlob({
         plan, children: data.children, slots: data.slots, itemsBySlotId: data.itemsBySlotId,
         overrides: [...data.overrideByKey.values()],

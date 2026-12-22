@@ -40,7 +40,7 @@ export function wireSyncControls({
   const auth = createAuth({ clientId });
   let syncSub = null;
   // Sync gets a token only for the account whose data this tab has open.
-  const drive = createDrive({ auth: { getAccessToken: () => auth.getAccessTokenFor(syncSub) } });
+  const drive = createDrive({ auth: { getAccessToken: () => auth.getAccessTokenFor(syncSub), account: () => syncSub } });
   // Claiming old data asks Drive as the account being claimed, before this tab syncs as it.
   const ownsFolderAs = sub => folderId => createDrive({ auth: { getAccessToken: () => auth.getAccessTokenFor(sub) } }).ownsFolder(folderId);
   let header = null;

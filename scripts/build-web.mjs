@@ -17,11 +17,8 @@ const GOOGLE_CLIENT_ID = '841383586205-ohr1uhsrii1tg3oevtcacimc4sviekcr.apps.goo
 const css = readFileSync('src/styles.css', 'utf-8');
 
 async function buildCenter(center) {
-const result = await esbuild.build({
-  entryPoints: ['src/webEntry.js'],
+const options = {
   bundle: true,
-  format: 'iife',
-  globalName: 'CFormApp',
   write: false,
   // Phones download this on first open and on every update; minified it's well under half the size.
   minify: true,
@@ -30,13 +27,30 @@ const result = await esbuild.build({
     __CENTER_ID__: JSON.stringify(center.id),
     __CENTER_BADGE__: JSON.stringify(readFileSync(`assets/centers/${center.id}/word-badge.png`).toString('base64')),
   },
+};
+const digest = text => createHash('sha256').update(text).digest('hex').slice(0, 12);
+
+// Word reading and writing is more than half of the code: a file of its own, so the page opens
+// without waiting for it, and an update that didn't touch it doesn't download it again. The rest
+// stays inside index.html on purpose — a page can then never be missing its own script mid-deploy.
+const word = (await esbuild.build({ ...options, entryPoints: ['src/word.js'], format: 'esm' })).outputFiles[0].text;
+const wordFile = `word-${digest(word)}.js`;
+const result = await esbuild.build({
+  ...options,
+  entryPoints: ['src/webEntry.js'],
+  format: 'iife',
+  globalName: 'CFormApp',
+  plugins: [{
+    name: 'word-file',
+    setup: build => build.onResolve({ filter: /\/word\.js$/ }, () => ({ path: `./${wordFile}`, external: true })),
+  }],
 });
 
 const js = result.outputFiles[0].text;
 // Every rebuild gets a fresh cache name derived from the bundle's own content, so a redeploy
 // reliably invalidates old clients' cached copy instead of a cache-first Service Worker serving
 // a stale version forever.
-const buildHash = createHash('sha256').update(js).digest('hex').slice(0, 12);
+const buildHash = digest(js);
 const cacheName = `c-form-site-${center.id}-${buildHash}`;
 
 const script = `
@@ -58,6 +72,9 @@ document.addEventListener('DOMContentLoaded', () => {
     gate: syncControls.gate,
   });
 });
+// Fetched once the page is up, not on the first 匯出: a tab left open across an update could no
+// longer get its own version of the file by then.
+window.addEventListener('load', () => setTimeout(() => import('./${wordFile}').catch(() => {}), 3000));
 if ('serviceWorker' in navigator) {
   // An open popup (e.g. the 安裝到主畫面 one, whose 立即安裝 / 用瀏覽器開啟 send the page to the
   // background) means she's mid-task even on the home screen.
@@ -119,10 +136,16 @@ const manifest = {
 
 const serviceWorker = `const CACHE_NAME = '${cacheName}';
 const ASSETS = ['./', './index.html', './manifest.json', './icons/icon-192.png', './icons/icon-512.png', './icons/apple-touch-icon.png'];
+// Named by its content, so a copy from any earlier version is the right one.
+const WORD = './${wordFile}';
 
 self.addEventListener('install', event => {
   // cache: 'reload' skips the HTTP cache (Pages sends max-age=600) so precache never stores a stale copy.
-  event.waitUntil(caches.open(CACHE_NAME).then(cache => cache.addAll(ASSETS.map(url => new Request(url, { cache: 'reload' })))));
+  event.waitUntil(caches.open(CACHE_NAME).then(async cache => {
+    const word = await caches.match(WORD);
+    if (word) await cache.put(WORD, word);
+    await cache.addAll([...ASSETS, ...(word ? [] : [WORD])].map(url => new Request(url, { cache: 'reload' })));
+  }));
 });
 
 // A new version waits until the page says it's a safe moment (src/pwa/updatePrompt.js) instead of
@@ -147,6 +170,11 @@ self.addEventListener('fetch', event => {
   const url = new URL(event.request.url);
   if (event.request.method !== 'GET' || url.origin !== self.location.origin) return;
 
+  if (url.href === new URL(WORD, self.location).href) {
+    event.respondWith(caches.match(event.request).then(cached => cached || fetch(event.request)));
+    return;
+  }
+
   event.respondWith(
     fetch(event.request)
       .then(response => {
@@ -166,6 +194,7 @@ mkdirSync(`${dir}/icons`, { recursive: true });
 writeFileSync(`${dir}/index.html`, html);
 writeFileSync(`${dir}/manifest.json`, JSON.stringify(manifest, null, 2));
 writeFileSync(`${dir}/sw.js`, serviceWorker);
+writeFileSync(`${dir}/${wordFile}`, word);
 copyFileSync(`assets/centers/${center.id}/icon-192.png`, `${dir}/icons/icon-192.png`);
 copyFileSync(`assets/centers/${center.id}/icon-512.png`, `${dir}/icons/icon-512.png`);
 // Square on purpose: iPhone rounds its home-screen icon itself and would fill icon-192/512's
@@ -173,13 +202,15 @@ copyFileSync(`assets/centers/${center.id}/icon-512.png`, `${dir}/icons/icon-512.
 copyFileSync(`assets/centers/${center.id}/apple-touch-icon.png`, `${dir}/icons/apple-touch-icon.png`);
 
 console.log('Built site/%s/ (cache %s)', center.id, cacheName);
+return wordFile;
 }
 
-for (const center of CENTERS) await buildCenter(center);
+const wordFiles = {};
+for (const center of CENTERS) wordFiles[center.id] = await buildCenter(center);
 
 // The old URL: 育英 lived at the site root before every centre got its own folder.
 const rootHtml = rootIndexHtml('yuying');
 const rootCache = `c-form-root-${createHash('sha256').update(rootHtml).digest('hex').slice(0, 12)}`;
 writeFileSync('site/index.html', rootHtml);
-writeFileSync('site/sw.js', rootServiceWorker(rootCache, 'yuying'));
+writeFileSync('site/sw.js', rootServiceWorker(rootCache, 'yuying', wordFiles.yuying));
 console.log('Built site/ move notice (cache %s)', rootCache);

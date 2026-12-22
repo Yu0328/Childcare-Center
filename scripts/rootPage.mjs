@@ -65,11 +65,11 @@ if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
 // (src/pwa/updatePrompt.js) — then reloads into the notice above. It answers only for this page:
 // requests under a centre's folder belong to that folder's own service worker — except that it also
 // precaches the target centre's page, so the first open after the move works offline before that
-// centre's own worker has ever installed (the app's JS and CSS are inline in index.html).
-export function rootServiceWorker(cacheName, targetId) {
+// centre's own worker has ever installed (the app's JS and CSS are inline in index.html, Word support in wordFile).
+export function rootServiceWorker(cacheName, targetId, wordFile) {
   return `const CACHE_NAME = '${cacheName}';
 const ASSETS = ['./', './index.html'];
-const TARGET_ASSETS = ['${targetId}/', '${targetId}/index.html', '${targetId}/manifest.json', '${targetId}/icons/icon-192.png', '${targetId}/icons/icon-512.png', '${targetId}/icons/apple-touch-icon.png'];
+const TARGET_ASSETS = ['${targetId}/', '${targetId}/index.html', '${targetId}/manifest.json', '${targetId}/icons/icon-192.png', '${targetId}/icons/icon-512.png', '${targetId}/icons/apple-touch-icon.png', '${targetId}/${wordFile}'];
 const PAGES = ASSETS.map(path => new URL(path, self.location).pathname);
 const TARGET_PATHS = TARGET_ASSETS.map(path => new URL(path, self.location).pathname);
 

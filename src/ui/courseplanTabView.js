@@ -5,7 +5,7 @@ import {
   addCourseOccurrence, listCourseOccurrencesForEntry, deleteCourseOccurrence, updateCourseOccurrence,
 } from '../storage/parentReportDb.js';
 import { escapeHtml } from './escapeHtml.js';
-import { toRocDate } from '../export/docxShared.js';
+import { toRocDate } from '../export/rocDate.js';
 import { formPopupMarkup, wireFormPopup, nestedEntryFormDialog, wireNestedEntryForm, wireEditForm } from './formPopup.js';
 import { wireRowClickEdit } from './rowClickEdit.js';
 import { oneAtATime } from './oneAtATime.js';

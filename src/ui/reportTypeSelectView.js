@@ -1,5 +1,5 @@
 import { processImportQueue } from './importQueue.js';
-import { parseUnifiedDocxImport } from '../import/unifiedDocxImport.js';
+import { loadWord } from './loadWord.js';
 import { renderImportPreviewView } from './importPreviewView.js';
 import { renderParentReportImportPreviewView } from './parentReportImportPreviewView.js';
 import { renderMonthlyPlanImportPreviewView } from './monthlyPlanImportPreviewView.js';
@@ -94,7 +94,7 @@ export async function renderReportTypeSelectView(container, { onSelectType, onMa
   importFileInput.addEventListener('change', async () => {
     if (importFileInput.files.length === 0) return;
     await processImportQueue(importFileInput.files, {
-      parseFn: parseUnifiedDocxImport,
+      parseFn: async file => (await loadWord()).parseUnifiedDocxImport(file),
       renderPreview: (container, { parsed: { type, parsed }, onCancel, onImported }) =>
         IMPORT_PREVIEW_BY_TYPE[type](container, { parsed, onCancel, onImported }),
       container,

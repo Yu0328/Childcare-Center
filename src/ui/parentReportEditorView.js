@@ -1,6 +1,6 @@
 import { escapeHtml } from './escapeHtml.js';
 import { headerButtonLabel } from './headerButtonLabel.js';
-import { generateParentReportDocxBlob, downloadParentReportDocx } from '../export/parentReportDocxExport.js';
+import { loadWord } from './loadWord.js';
 import { listCoursePlanEntriesForReport, listCourseOccurrencesForEntry, listDevelopmentRecordEntriesForReport, listBehaviorObservationsForReport, listHighlightEntriesForReport, updateParentReport } from '../storage/parentReportDb.js';
 import { renderCoursePlanTab } from './courseplanTabView.js';
 import { renderDevelopmentRecordTab } from './developmentRecordTabView.js';
@@ -86,6 +86,7 @@ export async function renderParentReportEditorView(container, { child, report, o
         if (outcome !== 'export') return;
         data = await loadReportData(report);
       }
+      const { generateParentReportDocxBlob, downloadParentReportDocx } = await loadWord();
       const blob = await generateParentReportDocxBlob({ child, report, ...data });
       downloadParentReportDocx(blob, `${child.name}-適性紀錄-${report.period}.docx`);
       if (errorEl) errorEl.textContent = '';

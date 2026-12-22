@@ -7,7 +7,7 @@ import { periodSelectsHtml, parsePeriod, currentRocYear } from './periodFields.j
 import { escapeHtml } from './escapeHtml.js';
 import { headerButtonLabel } from './headerButtonLabel.js';
 import { processImportQueue } from './importQueue.js';
-import { parseMonthlyPlanDocxImport } from '../import/monthlyPlanDocxImport.js';
+import { loadWord } from './loadWord.js';
 import { renderMonthlyPlanImportPreviewView } from './monthlyPlanImportPreviewView.js';
 import { wireScrollShade } from './scrollShade.js';
 import { keepScroll } from './keepScroll.js';
@@ -151,7 +151,7 @@ export async function renderMonthlyPlanListView(
   importFileInput.addEventListener('change', async () => {
     if (importFileInput.files.length === 0) return;
     await processImportQueue(importFileInput.files, {
-      parseFn: parseMonthlyPlanDocxImport,
+      parseFn: async file => (await loadWord()).parseMonthlyPlanDocxImport(file),
       renderPreview: renderMonthlyPlanImportPreviewView,
       container,
       backToList: () => renderMonthlyPlanListView(container, { onSelectPlan, onBack, confirmDelete }),

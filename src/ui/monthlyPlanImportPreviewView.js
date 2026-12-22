@@ -1,7 +1,7 @@
 import { addChild, listChildren } from '../storage/db.js';
 import { addMonthlyCoursePlan, getOrCreatePlanSlot, addPlanSlotItem, setChildItemOverride } from '../storage/monthlyPlanDb.js';
 import { TIERS } from '../data/indicators.js';
-import { toRocDate } from '../export/docxShared.js';
+import { toRocDate } from '../export/rocDate.js';
 import { escapeHtml } from './escapeHtml.js';
 import { headerButtonLabel } from './headerButtonLabel.js';
 import { currentRocYear, periodSelectsHtml, parsePeriod } from './periodFields.js';

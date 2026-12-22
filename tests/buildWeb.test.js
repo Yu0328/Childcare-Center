@@ -1,10 +1,12 @@
 import { describe, it, expect, beforeAll, vi } from 'vitest';
 import { execFileSync } from 'node:child_process';
-import { readFileSync, existsSync } from 'node:fs';
+import { readFileSync, existsSync, readdirSync } from 'node:fs';
 import { CENTERS } from '../src/centers.js';
 
 // Runs the real web build once — the per-centre pages and the old-URL page are plain text, so
 // checking the written files is the honest test.
+const wordFileOf = id => readdirSync(`site/${id}`).filter(name => name.startsWith('word-'))[0];
+
 describe('build-web', () => {
   beforeAll(() => {
     execFileSync('node', ['scripts/build-web.mjs'], { stdio: 'pipe' });
@@ -23,7 +25,9 @@ describe('build-web', () => {
       // iPhone rounds its home-screen icon itself and fills transparent corners black, so it gets a square one.
       expect(html).toContain('<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">');
       expect(existsSync(`site/${c.id}/icons/apple-touch-icon.png`)).toBe(true);
-      expect(html).toContain(readFileSync(`assets/centers/${c.id}/word-badge.png`).toString('base64'));
+      const badge = readFileSync(`assets/centers/${c.id}/word-badge.png`).toString('base64');
+      expect(readFileSync(`site/${c.id}/${wordFileOf(c.id)}`, 'utf-8')).toContain(badge);
+      expect(html).not.toContain(badge);
     }
   });
 
@@ -34,6 +38,33 @@ describe('build-web', () => {
       expect(sw).toContain(`key.startsWith('c-form-site-${c.id}-')`);
       expect(sw).toContain("cache: 'reload'");
     }
+  });
+
+  it('Word 功能自成一個檔，不碰資料庫；頁面、離線快取和舊網址都指到它', () => {
+    for (const c of CENTERS) {
+      const name = wordFileOf(c.id);
+      const word = readFileSync(`site/${c.id}/${name}`, 'utf-8');
+      const html = readFileSync(`site/${c.id}/index.html`, 'utf-8');
+      // Its own copy of the storage code would hold its own idea of which database is open.
+      expect(word).not.toContain('indexedDB');
+      expect(html.length).toBeLessThan(700000);
+      expect(html.split(`./${name}`).length - 1).toBeGreaterThanOrEqual(2);
+      expect(readFileSync(`site/${c.id}/sw.js`, 'utf-8')).toContain(`const WORD = './${name}'`);
+    }
+    expect(readFileSync('site/sw.js', 'utf-8')).toContain(`'yuying/${wordFileOf('yuying')}'`);
+  });
+
+  it.each([[true, 0], [false, 1]])('更新時 Word 檔已經有（%s）就不重新下載', async (have, downloads) => {
+    const handlers = {};
+    const cache = { put: vi.fn(async () => {}), addAll: vi.fn(async () => {}) };
+    new Function('self', 'caches', 'Request', readFileSync('site/yuying/sw.js', 'utf-8'))(
+      { addEventListener: (type, fn) => { handlers[type] = fn; }, location: new URL('https://x.test/yuying/sw.js') },
+      { match: async () => (have ? 'old copy' : undefined), open: async () => cache },
+      class { constructor(url) { this.url = url; } },
+    );
+    await new Promise(resolve => handlers.install({ waitUntil: done => done.then(resolve) }));
+    expect(cache.addAll.mock.calls[0][0].filter(r => r.url.includes('word-'))).toHaveLength(downloads);
+    expect(cache.put).toHaveBeenCalledTimes(have ? 1 : 0);
   });
 
   // Runs the built worker's own fetch handler with a faked network and cache.

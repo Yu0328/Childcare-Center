@@ -105,7 +105,7 @@ export function createSyncEngine({
     // handful of changed records, where the extra rate-limit exposure of the higher value buys
     // nothing, so it's used only for this one pass and not carried into any later sync.
     const concurrency = state.size === 0 ? FIRST_SYNC_CONCURRENCY : MAX_CONCURRENCY;
-    const { records: cloudRecords, photos: cloudPhotos, cloudNow } = await drive.listCloud(folderId);
+    const { records: cloudRecords, photos: cloudPhotos, cloudNow, partial } = await drive.listCloud(folderId);
 
     // First sign-in on this device: no base for anything, so uids invented independently on each
     // side have to be matched up by natural key first or the sync duplicates the whole dataset.
@@ -134,6 +134,11 @@ export function createSyncEngine({
       local: snapshot.records, cloud: cloudRecords, state, tombstones: await listTombstones(),
     });
     let plan = await makePlan();
+    // Nothing is deleted here on the word of the change feed alone: start over with a full listing.
+    if (partial && plan.localDeletes.length + plan.editedHereDeletedThere.length > 0) {
+      drive.forgetListing();
+      return runOnce();
+    }
     if (actsOnReused(plan, snapshot, cloudRecords)) {
       snapshot = await readLocalSnapshot({ fresh: true });
       plan = await makePlan();

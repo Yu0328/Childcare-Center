@@ -1,3 +1,4 @@
+import '../src/word.js'; // loaded up front: its first load can outlast waitFor's one second
 import { describe, it, expect, beforeEach } from 'vitest';
 import JSZip from 'jszip';
 import { clearAllData } from '../src/storage/db.js';

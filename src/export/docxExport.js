@@ -28,8 +28,8 @@ import {
   textParagraphs,
   emptyParagraph,
   headerIconRunAt,
-  toRocDate,
 } from './docxShared.js';
+import { toRocDate } from './rocDate.js';
 import { CENTER } from '../centers.js';
 
 // Name of the institution this form is submitted for — per 公托, from src/centers.js. 育英's is

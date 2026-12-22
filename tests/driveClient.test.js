@@ -153,6 +153,7 @@ describe('listCloud', () => {
   it('跨頁抓完所有檔案，分開記錄與照片，並取雲端時間', async () => {
     let page = 0;
     const fetchImpl = async url => {
+      if (String(url).includes('/changes/startPageToken')) return { ok: true, status: 200, json: async () => ({ startPageToken: '1' }) };
       page += 1;
       const body = page === 1
         ? {
