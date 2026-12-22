@@ -47,12 +47,6 @@ const result = await esbuild.build({
 });
 
 const js = result.outputFiles[0].text;
-// Every rebuild gets a fresh cache name derived from the bundle's own content, so a redeploy
-// reliably invalidates old clients' cached copy instead of a cache-first Service Worker serving
-// a stale version forever.
-const buildHash = digest(js);
-const cacheName = `c-form-site-${center.id}-${buildHash}`;
-
 const script = `
 ${js}
 // Created right away: the browser's install offer (beforeinstallprompt) can arrive before the page is ready.
@@ -134,6 +128,12 @@ const manifest = {
   ],
 };
 
+// Named by everything it holds (the page includes the script, styles and security policy): pages open
+// from the cache, so a change that left the name alone would never reach anyone.
+const manifestJson = JSON.stringify(manifest, null, 2);
+const cacheHash = createHash('sha256').update(html).update(manifestJson).update(readFileSync(`assets/centers/${center.id}/icon-192.png`));
+const cacheName = `c-form-site-${center.id}-${cacheHash.digest('hex').slice(0, 12)}`;
+
 const serviceWorker = `const CACHE_NAME = '${cacheName}';
 // Not the two bigger icons: only installing to the home screen uses them, and every update would fetch them again.
 const ASSETS = ['./', './index.html', './manifest.json', './icons/icon-192.png'];
@@ -193,7 +193,7 @@ self.addEventListener('fetch', event => {
 const dir = `site/${center.id}`;
 mkdirSync(`${dir}/icons`, { recursive: true });
 writeFileSync(`${dir}/index.html`, html);
-writeFileSync(`${dir}/manifest.json`, JSON.stringify(manifest, null, 2));
+writeFileSync(`${dir}/manifest.json`, manifestJson);
 writeFileSync(`${dir}/sw.js`, serviceWorker);
 writeFileSync(`${dir}/${wordFile}`, word);
 copyFileSync(`assets/centers/${center.id}/icon-192.png`, `${dir}/icons/icon-192.png`);

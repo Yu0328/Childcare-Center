@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeAll, vi } from 'vitest';
+import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { readFileSync, existsSync, readdirSync } from 'node:fs';
 import { CENTERS } from '../src/centers.js';
@@ -90,6 +91,16 @@ describe('build-web', () => {
     networkOk = true;
     expect((await respond()).ok).toBe(true);
     await vi.waitFor(() => expect(put).toHaveBeenCalledTimes(1));
+  });
+
+  // Pages open from the cache, so a deploy whose cache name stayed the same would never reach anyone —
+  // whatever changed: script, styles, security policy, manifest or icon.
+  it('快取名稱由頁面、manifest、圖示的全部內容決定', () => {
+    for (const c of CENTERS) {
+      const hash = createHash('sha256');
+      for (const file of ['index.html', 'manifest.json', 'icons/icon-192.png']) hash.update(readFileSync(`site/${c.id}/${file}`));
+      expect(readFileSync(`site/${c.id}/sw.js`, 'utf-8')).toContain(`'c-form-site-${c.id}-${hash.digest('hex').slice(0, 12)}'`);
+    }
   });
 
   it('更新時不重抓只有安裝才用到的大圖示', () => {
