@@ -1,4 +1,4 @@
-import { runRequest, newUid, withStoredPhotos, withReadablePhotos } from '../storage/dbCore.js';
+import { runRequest, newUid, withStoredPhotos, withReadablePhotos, readWriteMarks, activeDbName } from '../storage/dbCore.js';
 import { SYNC_STORES, serializeRecord, deserializeRecord, hashPayload, startHashGeneration, PHOTO_STORE } from './syncStores.js';
 
 // Stores whose list views sort by createdAt (added after these stores already existed) rather
@@ -23,7 +23,34 @@ async function rawPut(storeName, record) {
   return runRequest(storeName, 'readwrite', store => store.put(stored));
 }
 
-export async function readLocalSnapshot() {
+// Photo entries without the photos' bytes: a year of photos is well over 100MB, and a snapshot only
+// needs to know whether each photo's content is here.
+function withoutPhotoContent(row) {
+  if (!Array.isArray(row.photos)) return row;
+  return {
+    ...row,
+    photos: row.photos.map(photo => {
+      if (!photo) return photo;
+      const { bytes, blob, ...descriptor } = photo;
+      return { ...descriptor, hasContent: Boolean(bytes || blob) };
+    }),
+  };
+}
+
+let lastRead = null;
+
+// `reused` says which part came from the previous read because the write marks hadn't moved: 'all',
+// 'photos' (just the photo entries) or null. A mark can be missed (a tab still on an older version
+// doesn't write them), so a reused snapshot may only conclude "nothing to do": before acting on
+// reused records, read again with { fresh: true }.
+export async function readLocalSnapshot({ fresh = false } = {}) {
+  const dbName = activeDbName();
+  // Taken before reading: a write landing during the read moves them, and the next call re-reads.
+  const marks = readWriteMarks();
+  const previous = !fresh && lastRead?.dbName === dbName ? lastRead : null;
+  if (previous?.marks.all === marks.all) return { ...previous.snapshot, reused: 'all' };
+  const reusedPhotoRows = previous?.marks.photos === marks.photos ? previous.photoRows : null;
+
   startHashGeneration();
   const records = new Map();
   const uidById = new Map();
@@ -31,12 +58,12 @@ export async function readLocalSnapshot() {
 
   const rows = new Map();
   for (const { store } of SYNC_STORES) {
-    let all = await runRequest(store, 'readonly', objectStore => objectStore.getAll());
+    let all = store === PHOTO_STORE && reusedPhotoRows
+      ? reusedPhotoRows
+      : await runRequest(store, 'readonly', objectStore => objectStore.getAll());
     // Only old-format entries are read into Blobs, and right away: their stored Blob can stop being
-    // readable in Safari once other async work has run (see listHighlightEntriesForReport). Entries
-    // already holding bytes stay as bytes — copying every photo into a Blob on every sync (every
-    // two minutes, several times a sync) is wasted memory; photoSync builds a Blob only to upload.
-    if (store === PHOTO_STORE) {
+    // readable in Safari once other async work has run (see listHighlightEntriesForReport).
+    if (store === PHOTO_STORE && !reusedPhotoRows) {
       const hasOldBlob = row => (row.photos || []).some(photo => photo && !photo.bytes && photo.blob);
       const oldFormatIds = new Set(all.filter(hasOldBlob).map(row => row.id));
       all = await Promise.all(all.map(row => (oldFormatIds.has(row.id) ? withReadablePhotos(row) : row)));
@@ -45,7 +72,6 @@ export async function readLocalSnapshot() {
       // photoSync below re-downloads it from the cloud copy.
       for (const row of all) if (oldFormatIds.has(row.id)) await rawPut(store, row);
     }
-    rows.set(store, all);
 
     for (const row of all) {
       // Records written before the uid gate existed get one now. updatedAt falls back to
@@ -78,6 +104,7 @@ export async function readLocalSnapshot() {
       uidById.set(refKey(store, row.id), row.uid);
       idByUid.set(refKey(store, row.uid), row.id);
     }
+    rows.set(store, store === PHOTO_STORE && !reusedPhotoRows ? all.map(withoutPhotoContent) : all);
   }
 
   const uidOf = (store, id) => uidById.get(refKey(store, id));
@@ -89,7 +116,9 @@ export async function readLocalSnapshot() {
     }
   }
 
-  return { records, uidById, idByUid };
+  const snapshot = { records, uidById, idByUid };
+  lastRead = { dbName, marks, snapshot, photoRows: rows.get(PHOTO_STORE) };
+  return { ...snapshot, reused: reusedPhotoRows ? 'photos' : null };
 }
 
 // Writes one downloaded record straight to IndexedDB — one at a time, each independently
@@ -135,13 +164,19 @@ export async function applyRemoteRecord({ store, uid, payload }, snapshot) {
 
 // No tombstone: this delete is us carrying out a delete another device already recorded, and a
 // tombstone here would race back as a fresh instruction to delete on that device too.
+// False when the record was edited since the snapshot was read: it stays, and the next sync sees
+// an edit against a delete and keeps the edit.
 export async function deleteLocalByUid(store, uid, snapshot) {
   const id = snapshot.idByUid.get(refKey(store, uid));
-  if (id === undefined) return;
+  if (id === undefined) return true;
+  const existing = await runRequest(store, 'readonly', objectStore => objectStore.get(id));
+  const inSnapshot = snapshot.records.get(uid);
+  if (existing && inSnapshot && existing.updatedAt !== inSnapshot.record.updatedAt) return false;
   await runRequest(store, 'readwrite', objectStore => objectStore.delete(id));
   snapshot.idByUid.delete(refKey(store, uid));
   snapshot.uidById.delete(refKey(store, id));
   snapshot.records.delete(uid);
+  return true;
 }
 
 // First sign-in only: this device and the cloud each invented their own uid for what is really

@@ -1,4 +1,4 @@
-import { runRequest, withStoredPhotos } from '../storage/dbCore.js';
+import { runRequest, withStoredPhotos, photoFromStored } from '../storage/dbCore.js';
 import { writeSyncState, deleteSyncState } from '../storage/syncStateDb.js';
 import { mapWithConcurrency, MAX_CONCURRENCY, AuthExpiredError } from './driveClient.js';
 import { PHOTO_STORE } from './syncStores.js';
@@ -28,22 +28,24 @@ async function attachDownloadedPhoto(entry, photoUid, blob) {
   // bumping updatedAt here would schedule a pointless re-upload of the whole record.
   const next = await withStoredPhotos({ ...stored, photos, id: entry.id });
   await runRequest(entry.store, 'readwrite', store => store.put(next));
-  entry.record.photos = photos;
 }
 
-export async function syncPhotos({
-  drive, folderId, snapshot, cloudPhotos, state, cloudNow, concurrency = MAX_CONCURRENCY,
-}) {
+// The snapshot only says whether a photo has content; its bytes are read here, one upload at a time.
+async function readPhotoBlob(entry, photoUid) {
+  const stored = await runRequest(entry.store, 'readonly', store => store.get(entry.id));
+  const photo = (stored?.photos || []).find(p => p && p.photoUid === photoUid);
+  return photo ? (await photoFromStored(photo)).blob : undefined;
+}
+
+export function planPhotos({ snapshot, cloudPhotos, state }) {
   const localPhotos = collectLocalPhotos(snapshot);
 
   const toUpload = [];
   const toDownload = [];
   for (const [photoUid, { entry, photo }] of localPhotos) {
-    // A snapshot photo holds either a Blob or (as stored) raw bytes — see readLocalSnapshot.
-    const hasContent = Boolean(photo.blob || photo.bytes);
-    if (hasContent && !state.has(photoUid)) {
-      toUpload.push({ photoUid, photo });
-    } else if (!hasContent && cloudPhotos.has(photoUid)) {
+    if (photo.hasContent && !state.has(photoUid)) {
+      toUpload.push({ photoUid, entry });
+    } else if (!photo.hasContent && cloudPhotos.has(photoUid)) {
       // Descriptor without bytes: this record arrived from the cloud and its photo has not been
       // fetched yet. Each photo is its own file, so an interrupted first sync resumes here.
       toDownload.push({ photoUid, entry, fileId: cloudPhotos.get(photoUid).fileId });
@@ -60,8 +62,17 @@ export async function syncPhotos({
     }
   }
 
-  const uploads = await mapWithConcurrency(toUpload, concurrency, async ({ photoUid, photo }) => {
-    const blob = photo.blob || new Blob([photo.bytes], { type: photo.type || 'image/jpeg' });
+  return { toUpload, toDownload, toTrash };
+}
+
+export async function syncPhotos({
+  drive, folderId, snapshot, cloudPhotos, state, cloudNow, concurrency = MAX_CONCURRENCY,
+}) {
+  const { toUpload, toDownload, toTrash } = planPhotos({ snapshot, cloudPhotos, state });
+
+  const uploads = await mapWithConcurrency(toUpload, concurrency, async ({ photoUid, entry }) => {
+    const blob = await readPhotoBlob(entry, photoUid);
+    if (!blob) return; // removed since the snapshot was read
     const { fileId } = await drive.uploadPhoto(folderId, { photoUid, blob });
     await writeSyncState({ uid: photoUid, store: 'photo', hash: null, fileId, syncedAt: cloudNow });
   });

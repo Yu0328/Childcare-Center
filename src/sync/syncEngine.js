@@ -4,14 +4,14 @@ import {
   listTombstones, deleteTombstone, purgeExpiredTombstones,
 } from '../storage/syncStateDb.js';
 import { readLocalSnapshot, applyRemoteRecord, deleteLocalByUid, adoptUid } from './localSnapshot.js';
-import { SYNC_STORES, hashPayload, PHOTO_STORE } from './syncStores.js';
+import { SYNC_STORES, storeSpec, canonicalJson, hashPayload, PHOTO_STORE } from './syncStores.js';
 import { planSync } from './diff.js';
 import { mergeFields } from './fieldMerge.js';
 import { reconcileByNaturalKey } from './reconcile.js';
 import {
   mapWithConcurrency, MAX_CONCURRENCY, FIRST_SYNC_CONCURRENCY, AuthExpiredError, DriveFormatError,
 } from './driveClient.js';
-import { syncPhotos } from './photoSync.js';
+import { syncPhotos, planPhotos } from './photoSync.js';
 
 const STORE_ORDER = new Map(SYNC_STORES.map((spec, index) => [spec.store, index]));
 
@@ -24,6 +24,31 @@ function byDependencyOrder(a, b) {
 // Drive folder, so the teacher is asked first.
 const MASS_DELETE_MIN = 20;
 const MASS_DELETE_SHARE = 0.2;
+
+// Bookkeeping fields carry no content of their own — every edit re-stamps `updatedAt`, so
+// diffing it field-by-field would manufacture a "conflict" out of every genuine edit, even
+// ones whose actual fields don't clash at all. (Whatever value survives a merge is moot anyway:
+// the record gets re-uploaded, so both sides converge on one value regardless.)
+const IGNORED_MERGE_FIELDS = new Set(['uid', 'updatedAt', 'isNew', 'createdAt']);
+const omitIgnored = payload =>
+  Object.fromEntries(Object.entries(payload).filter(([key]) => !IGNORED_MERGE_FIELDS.has(key)));
+
+// No base content to compare with counts as an edit: keeping too much beats losing a teacher's words.
+const isRealEdit = (base, payload) =>
+  !base || canonicalJson(omitIgnored(base)) !== canonicalJson(omitIgnored(payload));
+
+const parentUids = (store, payload) => Object.entries(storeSpec(store).refs)
+  .filter(([field, ref]) => ref.kind === 'id' && payload[field])
+  .map(([field]) => payload[field]);
+
+// Whether the plan acts on anything the snapshot took from an earlier read (see readLocalSnapshot).
+function actsOnReused(plan, snapshot, cloudRecords) {
+  if (!snapshot.reused) return false;
+  const { upToDate, ...work } = plan;
+  const uids = Object.values(work).flat().map(item => item.uid ?? item);
+  return snapshot.reused === 'all' ? uids.length > 0
+    : uids.some(uid => (snapshot.records.get(uid) ?? cloudRecords.get(uid)).store === PHOTO_STORE);
+}
 
 export function createSyncEngine({
   drive, resolveConflicts, onStatus = () => {}, debounceMs = 2000,
@@ -73,8 +98,8 @@ export function createSyncEngine({
     await bindSyncStateToFolder(folderId);
     await purgeExpiredTombstones(Date.now());
 
-    let snapshot = await readLocalSnapshot();
     let state = await readSyncState();
+    let snapshot = await readLocalSnapshot({ fresh: state.size === 0 });
     // state is empty only before this device's very first successful sync — the one time there
     // can be a large existing dataset to move in a single pass. An everyday sync only touches a
     // handful of changed records, where the extra rate-limit exposure of the higher value buys
@@ -105,9 +130,64 @@ export function createSyncEngine({
       if (adopt.size > 0) snapshot = await readLocalSnapshot();
     }
 
-    const plan = planSync({
+    const makePlan = async () => planSync({
       local: snapshot.records, cloud: cloudRecords, state, tombstones: await listTombstones(),
     });
+    let plan = await makePlan();
+    if (actsOnReused(plan, snapshot, cloudRecords)) {
+      snapshot = await readLocalSnapshot({ fresh: true });
+      plan = await makePlan();
+    }
+
+    // Makes a record count as never synced: the upload pass sends it up again, with any photos the
+    // cloud no longer has.
+    const forgetSynced = async uid => {
+      await deleteSyncState(uid);
+      state.delete(uid);
+      const entry = snapshot.records.get(uid);
+      for (const photo of (entry?.store === PHOTO_STORE && entry.record.photos) || []) {
+        if (!cloudPhotos.has(photo.photoUid)) await deleteSyncState(photo.photoUid);
+      }
+    };
+
+    // --- edited on one side, deleted on the other: the edit wins ---
+    const rescued = new Set();
+    const toRescue = [];
+    for (const uid of plan.editedHereDeletedThere) {
+      const { store, payload } = snapshot.records.get(uid);
+      if (isRealEdit(state.get(uid).base, payload)) toRescue.push({ uid, store, payload });
+      else plan.localDeletes.push(uid);
+    }
+    const checked = await mapWithConcurrency(plan.deletedHereEditedThere, concurrency, async target => ({
+      ...target, payload: await drive.downloadRecord(target.fileId),
+    }));
+    for (const result of checked) {
+      if (!result.ok) continue; // can't tell what changed: neither side is touched until the next sync
+      const { uid, fileId, payload } = result.value;
+      if (isRealEdit(state.get(uid).base, payload)) toRescue.push({ uid, store: cloudRecords.get(uid).store, payload });
+      else plan.trashes.push({ uid, fileId });
+    }
+    // Whatever it belongs to (its 總表, its child) was usually deleted in the same go; without that
+    // the kept record would have nowhere to show.
+    const beingDeleted = new Set([...plan.localDeletes, ...plan.trashes.map(item => item.uid)]);
+    while (toRescue.length > 0) {
+      const { uid, store, payload } = toRescue.pop();
+      if (rescued.has(uid)) continue;
+      rescued.add(uid);
+      for (const parent of parentUids(store, payload)) {
+        if (!beingDeleted.has(parent)) continue;
+        const entry = snapshot.records.get(parent)
+          ?? { store: cloudRecords.get(parent).store, payload: state.get(parent)?.base ?? {} };
+        toRescue.push({ uid: parent, store: entry.store, payload: entry.payload });
+      }
+    }
+    plan.localDeletes = plan.localDeletes.filter(uid => !rescued.has(uid));
+    plan.trashes = plan.trashes.filter(item => !rescued.has(item.uid));
+    for (const uid of rescued) {
+      await forgetSynced(uid);
+      await deleteTombstone(uid);
+      (snapshot.records.has(uid) ? plan.creates : plan.downloads).push(uid);
+    }
 
     let deletesWaiting = 0;
     const missing = plan.localDeletes.map(uid => snapshot.records.get(uid));
@@ -118,15 +198,7 @@ export function createSyncEngine({
       });
       if (answer === 'keep') {
         // Forgetting the base turns each into a brand-new record, which the upload pass sends up.
-        for (const uid of plan.localDeletes) {
-          await deleteSyncState(uid);
-          state.delete(uid);
-        }
-        for (const entry of missing) {
-          for (const photo of (entry.store === PHOTO_STORE && entry.record.photos) || []) {
-            if (!cloudPhotos.has(photo.photoUid)) await deleteSyncState(photo.photoUid);
-          }
-        }
+        for (const uid of plan.localDeletes) await forgetSynced(uid);
         plan.creates.push(...plan.localDeletes);
       } else if (answer !== 'delete') {
         deletesWaiting = missing.length;
@@ -160,14 +232,6 @@ export function createSyncEngine({
     const mergeFetched = await mapWithConcurrency(mergeTargets, concurrency, async target => ({
       ...target, payload: await drive.downloadRecord(target.fileId),
     }));
-
-    // Bookkeeping fields carry no content of their own — every edit re-stamps `updatedAt`, so
-    // diffing it field-by-field would manufacture a "conflict" out of every genuine edit, even
-    // ones whose actual fields don't clash at all. (Whatever value survives here is moot anyway:
-    // this record gets re-uploaded below, so both sides converge on one value regardless.)
-    const IGNORED_MERGE_FIELDS = new Set(['uid', 'updatedAt', 'isNew', 'createdAt']);
-    const omitIgnored = payload =>
-      Object.fromEntries(Object.entries(payload).filter(([key]) => !IGNORED_MERGE_FIELDS.has(key)));
 
     const conflicts = [];
     const autoMerged = [];
@@ -269,7 +333,7 @@ export function createSyncEngine({
 
     for (const uid of plan.localDeletes) {
       const entry = snapshot.records.get(uid);
-      if (entry) await deleteLocalByUid(entry.store, uid, snapshot);
+      if (entry && !await deleteLocalByUid(entry.store, uid, snapshot)) continue;
       await deleteSyncState(uid);
     }
 
@@ -286,10 +350,13 @@ export function createSyncEngine({
     // --- photos ---
     state = await readSyncState();
     snapshot = await readLocalSnapshot();
+    if (snapshot.reused && Object.values(planPhotos({ snapshot, cloudPhotos, state })).some(list => list.length > 0)) {
+      snapshot = await readLocalSnapshot({ fresh: true });
+    }
     const photoResult = await syncPhotos({ drive, folderId, snapshot, cloudPhotos, state, cloudNow, concurrency });
 
     const needsReview = [...snapshot.records.values()].filter(entry => entry.record.needsReview).length;
-    const textResults = [...fetched, ...mergeFetched, ...uploaded];
+    const textResults = [...checked, ...fetched, ...mergeFetched, ...uploaded];
     const textFailed = textResults.some(result => !result.ok);
 
     // The worker pools report each failure instead of throwing, so a token that ran out partway

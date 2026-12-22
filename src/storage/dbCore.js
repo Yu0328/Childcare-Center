@@ -17,7 +17,44 @@ export async function withDatabase(name, fn) {
   try { return await fn(); } finally { currentDbName = previous; }
 }
 
+// A random mark in localStorage (so every tab sees it) that changes with each write of synced data,
+// one for all stores and one for photo entries alone. Lets the sync skip re-reading data nobody
+// touched — reading every photo again on each sync took seconds on a slow device.
+const SYNC_BOOKKEEPING = new Set(['syncState', 'tombstones']);
+const markKeys = dbName => ({ all: `${dbName}:written`, photos: `${dbName}:written-photos` });
+
+function markWritten(dbName, storeName) {
+  if (SYNC_BOOKKEEPING.has(storeName)) return;
+  const keys = markKeys(dbName);
+  try {
+    localStorage.setItem(keys.all, newUid());
+    if (storeName === 'highlightEntries') localStorage.setItem(keys.photos, newUid());
+  } catch {
+    // Storage full or blocked: without a mark, readWriteMarks never matches and everything is re-read.
+    try { forgetWriteMarks(dbName); } catch { /* nothing readable either */ }
+  }
+}
+
+function forgetWriteMarks(dbName) {
+  for (const key of Object.values(markKeys(dbName))) localStorage.removeItem(key);
+}
+
+// A missing mark comes back as a fresh random value, so it never matches an earlier read.
+export function readWriteMarks() {
+  const read = key => {
+    try {
+      if (!localStorage.getItem(key)) localStorage.setItem(key, newUid());
+      return localStorage.getItem(key);
+    } catch {
+      return newUid();
+    }
+  };
+  const keys = markKeys(currentDbName);
+  return { all: read(keys.all), photos: read(keys.photos) };
+}
+
 export function deleteDatabase(name) {
+  try { forgetWriteMarks(name); } catch { /* storage blocked: there are no marks to forget */ }
   return new Promise((resolve, reject) => {
     const request = indexedDB.deleteDatabase(name);
     request.onsuccess = () => resolve();
@@ -112,6 +149,7 @@ export function runRequest(storeName, mode, fn) {
         request.onerror = () => reject(request.error);
         tx.oncomplete = () => {
           db.close();
+          if (mode === 'readwrite') markWritten(db.name, storeName);
           resolve(result);
         };
         tx.onerror = () => reject(tx.error);

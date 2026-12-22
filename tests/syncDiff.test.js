@@ -32,12 +32,19 @@ describe('planSync', () => {
     expect(plan.downloads).toEqual([]);
   });
 
-  it('墓碑優先：即使雲端之後又被改過，也還是刪除', () => {
+  it('本機刪掉、但雲端之後又被改過 → 不直接刪，交給引擎判斷是不是真的修改', () => {
     const plan = planSync({
       local: local([]), cloud: cloud([['a', 'h2']]), state: state([['a', 'h1']]),
       tombstones: [{ uid: 'a', store: 'children' }],
     });
-    expect(plan.trashes).toEqual([{ uid: 'a', fileId: 'file-a' }]);
+    expect(plan.trashes).toEqual([]);
+    expect(plan.deletedHereEditedThere).toEqual([{ uid: 'a', fileId: 'file-a' }]);
+  });
+
+  it('雲端已刪、但本機之後又改過 → 不直接刪，交給引擎判斷是不是真的修改', () => {
+    const plan = planSync({ local: local([['a', 'h2']]), cloud: cloud([]), state: state([['a', 'h1']]), tombstones: [] });
+    expect(plan.localDeletes).toEqual([]);
+    expect(plan.editedHereDeletedThere).toEqual(['a']);
   });
 
   it('墓碑但雲端已經沒有那筆 → 什麼都不做', () => {

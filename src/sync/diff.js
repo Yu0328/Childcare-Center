@@ -9,6 +9,10 @@ export function planSync({ local, cloud, state, tombstones }) {
   const merges = [];
   const trashes = [];
   const localDeletes = [];
+  // Deleted on one side, different from the base on the other. Whether that difference is a real
+  // edit (kept) or bookkeeping (the delete goes ahead) needs the contents — the engine decides.
+  const editedHereDeletedThere = [];
+  const deletedHereEditedThere = [];
   const upToDate = [];
 
   const deleted = new Set(tombstones.map(tombstone => tombstone.uid));
@@ -17,25 +21,26 @@ export function planSync({ local, cloud, state, tombstones }) {
     const localEntry = local.get(uid);
     const cloudEntry = cloud.get(uid);
 
-    // A tombstone wins over everything else: the teacher deliberately deleted this here, and the
-    // whole point of syncing deletes is that it stays deleted rather than reappearing from
-    // whichever device still had a copy.
-    if (deleted.has(uid)) {
-      if (cloudEntry) trashes.push({ uid, fileId: cloudEntry.fileId });
+    const base = state.get(uid);
+
+    // A tombstone means the teacher deliberately deleted this here, so it stays deleted rather than
+    // reappearing from whichever device still had a copy — unless someone edited it since.
+    if (deleted.has(uid) || (!localEntry && cloudEntry && base)) {
+      if (!cloudEntry) continue;
+      const target = base && cloudEntry.hash !== base.hash ? deletedHereEditedThere : trashes;
+      target.push({ uid, fileId: cloudEntry.fileId });
       continue;
     }
 
-    const base = state.get(uid);
-
     if (localEntry && !cloudEntry) {
-      if (base) localDeletes.push(uid);
-      else creates.push(uid);
+      if (!base) creates.push(uid);
+      else if (localEntry.hash === base.hash) localDeletes.push(uid);
+      else editedHereDeletedThere.push(uid);
       continue;
     }
 
     if (!localEntry && cloudEntry) {
-      if (base) trashes.push({ uid, fileId: cloudEntry.fileId });
-      else downloads.push(uid);
+      downloads.push(uid);
       continue;
     }
 
@@ -54,5 +59,8 @@ export function planSync({ local, cloud, state, tombstones }) {
     }
   }
 
-  return { creates, uploads, downloads, merges, trashes, localDeletes, upToDate };
+  return {
+    creates, uploads, downloads, merges, trashes, localDeletes, upToDate,
+    editedHereDeletedThere, deletedHereEditedThere,
+  };
 }

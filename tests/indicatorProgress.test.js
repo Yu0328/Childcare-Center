@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { clearAllData, addChild, addForm, addEntry } from '../src/storage/db.js';
 import { addParentReport, addCoursePlanEntry, addCourseOccurrence } from '../src/storage/parentReportDb.js';
 import { progressFromStatuses, loadIndicatorProgress } from '../src/domain/indicatorProgress.js';
@@ -35,5 +35,21 @@ describe('loadIndicatorProgress', () => {
     const progress = await loadIndicatorProgress([a.id, b.id]);
     expect(Object.fromEntries(progress.get(a.id))).toEqual({ 'Ⅴ-1-1': 'achieved', 'Ⅴ-1-4': 'developing' });
     expect(progress.get(b.id).size).toBe(0);
+  });
+
+  it('不管幾位幼兒、幾筆紀錄，只開一次資料庫（一筆一筆開會讓月計畫等好幾秒）', async () => {
+    const ids = [];
+    for (let i = 0; i < 3; i += 1) {
+      const child = await addChild({ name: String(i), birthDate: '2024-01-01' });
+      const report = await addParentReport({ childId: child.id, tier: 'Ⅴ', period: '115年02月' });
+      const entry = await addCoursePlanEntry({ reportId: report.id, indicatorCode: 'Ⅴ-1-1', activityName: 'x' });
+      await addCourseOccurrence({ entryId: entry.id, date: '2026-02-05', status: 'developed', absent: false });
+      ids.push(child.id);
+    }
+    const open = vi.spyOn(indexedDB, 'open');
+    const progress = await loadIndicatorProgress(ids);
+    expect(open).toHaveBeenCalledTimes(1);
+    open.mockRestore();
+    expect(ids.map(id => progress.get(id).get('Ⅴ-1-1'))).toEqual(['achieved', 'achieved', 'achieved']);
   });
 });
