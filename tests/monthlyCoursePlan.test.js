@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { clearAllData } from '../src/storage/db.js';
-import { addMonthlyCoursePlan, getOrCreatePlanSlot, listPlanSlotItems, addPlanSlotItem } from '../src/storage/monthlyPlanDb.js';
+import { addMonthlyCoursePlan, getOrCreatePlanSlot, listPlanSlotItems, listPlanSlotsForPlan, addPlanSlotItem } from '../src/storage/monthlyPlanDb.js';
 import { buildMonthlyCalendar } from '../src/domain/monthlyCalendar.js';
 import { seedDefaultPlanSlots } from '../src/domain/monthlyCoursePlan.js';
 
@@ -48,6 +48,27 @@ describe('seedDefaultPlanSlots', () => {
 
     const mondaySlot = await getOrCreatePlanSlot({ planId: plan.id, tier: 'Ⅴ', weekIndex: 1, weekday: 1 });
     expect(await listPlanSlotItems(mondaySlot.id)).toHaveLength(1);
+  });
+
+  it('幼兒變多，開資料庫的次數不變多', async () => {
+    const opensFor = async childIds => {
+      const p = await addMonthlyCoursePlan({ period: '115年08月', childIds, childTiers: Object.fromEntries(childIds.map(id => [id, 'Ⅴ'])) });
+      const open = vi.spyOn(IDBFactory.prototype, 'open');
+      await seedDefaultPlanSlots({ plan: p, weeks });
+      const count = open.mock.calls.length;
+      open.mockRestore();
+      return count;
+    };
+    expect(await opensFor([1, 2, 3, 4, 5, 6, 7, 8])).toBe(await opensFor([1]));
+  });
+
+  it('加入新幼兒時用既有的格子；舊的共用項目也算那天已經有了', async () => {
+    const slot = await getOrCreatePlanSlot({ planId: plan.id, tier: 'Ⅴ', weekIndex: 1, weekday: 1 });
+    await addPlanSlotItem({ slotId: slot.id, activityName: '共用的' });
+    await seedDefaultPlanSlots({ plan: { ...plan, childIds: [2], childTiers: { 1: 'Ⅴ', 2: 'Ⅴ' } }, weeks });
+    expect((await listPlanSlotItems(slot.id)).map(i => i.activityName)).toEqual(['共用的']);
+    const slots = await listPlanSlotsForPlan(plan.id);
+    expect(new Set(slots.map(s => `${s.weekIndex}:${s.weekday}`)).size).toBe(slots.length);
   });
 
   it('leaves a Monday item the teacher already edited untouched on a later call', async () => {

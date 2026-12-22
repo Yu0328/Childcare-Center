@@ -307,6 +307,25 @@ export async function addRecord(storeName, record) {
   return { ...stamped, id };
 }
 
+// addRecord for many records of one store, all or nothing, in one transaction: opening the database per
+// record made a new 月計畫 take seconds.
+export async function addRecords(storeName, records) {
+  if (records.length === 0) return [];
+  const now = new Date().toISOString();
+  const stamped = records.map(record => ({ ...record, uid: record.uid || newUid(), updatedAt: record.updatedAt || now }));
+  const stored = await Promise.all(stamped.map(withStoredPhotos));
+  const ids = [];
+  await runRequest(storeName, 'readwrite', store => stored.map((record, i) => {
+    const request = store.add(record);
+    request.addEventListener('success', () => { ids[i] = request.result; });
+    return request;
+  }).at(-1));
+  const added = stamped.map((record, i) => ({ ...record, id: ids[i] }));
+  if (writeRecorder) for (const after of added) await writeRecorder({ store: storeName, before: null, after });
+  notifyWrite();
+  return added;
+}
+
 export async function putRecord(storeName, record) {
   // Unlike addRecord, updatedAt is always overwritten: callers pass a spread of the existing
   // record, which would otherwise carry the old timestamp straight back in.
