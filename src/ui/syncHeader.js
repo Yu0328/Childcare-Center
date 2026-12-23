@@ -2,6 +2,7 @@ import { isOffline } from '../sync/googleAuth.js';
 import { escapeHtml } from './escapeHtml.js';
 import { oneAtATime } from './oneAtATime.js';
 import { headerButtonLabel } from './headerButtonLabel.js';
+import { logProblem } from './problemLog.js';
 
 export function greetingFor(date) {
   const hour = date.getHours();
@@ -112,7 +113,8 @@ export function renderSyncHeader(slot, { mode, name, status, onSignIn, onSignOut
       // "同步失敗，稍後會自動重試" would promise a retry that never comes.
       try {
         await onSignIn();
-      } catch {
+      } catch (err) {
+        logProblem('重新登入', err);
         el.textContent = '登入未完成，請再試一次';
       }
     }));

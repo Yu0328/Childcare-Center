@@ -14,6 +14,7 @@ import { exportBackup, importBackup, importHugeBackupFile, HUGE_IMPORT_THRESHOLD
 import { downloadBlob } from './export/downloadBlob.js';
 import { todayIsoDate } from './domain/ageTier.js';
 import { oneAtATime } from './ui/oneAtATime.js';
+import { logProblem, setAppVersion } from './ui/problemLog.js';
 
 const RENDER_FAILED_MESSAGE = '載入失敗，請重新整理頁面';
 const EXPORT_FAILED_MESSAGE = '匯出失敗，請再試一次';
@@ -29,11 +30,18 @@ export function isAtHome(container) {
   return Boolean(container.querySelector(':scope > [data-screen="home"]'));
 }
 
-export function mountApp(container, { gate } = {}) {
+const logUncaught = event => logProblem('未處理的錯誤', event.reason ?? event.error);
+
+export function mountApp(container, { gate, version = '' } = {}) {
+  setAppVersion(version);
+  // The same function each time, so mounting again doesn't listen twice.
+  window.addEventListener('error', logUncaught);
+  window.addEventListener('unhandledrejection', logUncaught);
   // Asks the browser not to evict this site's data when space runs low. A no is fine: nothing changes.
   navigator.storage?.persist?.().catch(() => {});
 
   function showRenderError(err) {
+    logProblem('載入畫面', err);
     container.textContent = '';
     const message = document.createElement('p');
     message.dataset.error = 'render';
@@ -283,6 +291,7 @@ export function wireBackupControls({
       downloadBlob(blob, `${todayIsoDate()}_備份.json`);
       showMessage('');
     } catch (err) {
+      logProblem('匯出備份', err);
       // The generic message alone gives no way to diagnose device-specific failures (e.g. Safari-only
       // bugs already found this way) — showing the actual error inline means the person hitting it can
       // just read/relay it instead of needing devtools access, which may not even be reachable on iOS.
@@ -320,6 +329,7 @@ export function wireBackupControls({
       }
       showMessage('');
     } catch (err) {
+      logProblem('匯入備份', err);
       // Do not reload after a failed import: the store may be half-written and a reload
       // would hide that behind a fresh render.
       importInput.value = '';

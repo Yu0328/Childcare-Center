@@ -1,5 +1,6 @@
 import { showToast } from './toast.js';
 import { WORD_NOT_LOADED } from './loadWord.js';
+import { logProblem } from './problemLog.js';
 
 // Processes a multi-file selection one at a time: parses the next file, shows its own
 // preview/confirm screen, and — whether the user confirms or cancels that one — moves on to
@@ -38,6 +39,7 @@ export async function processImportQueue(files, { parseFn, renderPreview, contai
     try {
       parsed = await parseFn(file);
     } catch (err) {
+      logProblem('讀取 Word', err);
       skipped.push(`${file.name}（${skipReason(file, err)}）`);
       await next(index + 1);
       return;

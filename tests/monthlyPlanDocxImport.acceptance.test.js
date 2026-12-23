@@ -42,12 +42,12 @@ describe('parseMonthlyPlanDocxImport (round-trip against our own generateMonthly
     expect(parsed.children.map(c => c.name).sort()).toEqual(['張珏銨', '趙萬竑'].sort());
     expect(parsed.children.every(c => c.tier === 'Ⅴ')).toBe(true);
 
-    const slotAtWeekday1 = parsed.slotsByTier['Ⅴ'].find(s => s.weekIndex === 1 && s.weekday === 1);
+    const slotAtWeekday1 = parsed.children[0].slots.find(s => s.weekIndex === 1 && s.weekday === 1);
     expect(slotAtWeekday1.items).toEqual([
       { indicatorCode: 'Ⅴ-4-3', activityName: '分類遊戲', indicatorText: '能依形狀或顏色分類' },
       { indicatorCode: null, activityName: '大團體活動', indicatorText: '' },
     ]);
-    const slotAtWeekday2 = parsed.slotsByTier['Ⅴ'].find(s => s.weekIndex === 1 && s.weekday === 2);
+    const slotAtWeekday2 = parsed.children[0].slots.find(s => s.weekIndex === 1 && s.weekday === 2);
     expect(slotAtWeekday2.items).toEqual([{ indicatorCode: 'Ⅴ-1-6', activityName: '我愛畫畫', indicatorText: '能穩定握筆塗鴉' }]);
 
     const zhaoOverrides = parsed.children.find(c => c.name === '趙萬竑').overrides;
@@ -55,6 +55,28 @@ describe('parseMonthlyPlanDocxImport (round-trip against our own generateMonthly
 
     const zhangOverrides = parsed.children.find(c => c.name === '張珏銨').overrides;
     expect(zhangOverrides).toEqual([{ weekIndex: 1, weekday: 1, itemIndex: 1, notAchieved: false, replaced: true, replacementText: '請假' }]);
+  });
+
+  it('同階段的兩位幼兒內容不同時，匯出再匯入各自保留，標記也在自己的項目上，沒有警告', async () => {
+    const plan = { id: 1, period: '115年06月', childIds: [10, 20], childTiers: { 10: 'Ⅴ', 20: 'Ⅴ' } };
+    const children = [{ id: 10, name: '甲甲', birthDate: '2024-07-01' }, { id: 20, name: '乙乙', birthDate: '2024-07-15' }];
+    const slots = [{ id: 100, planId: 1, tier: 'Ⅴ', weekIndex: 1, weekday: 1 }];
+    const itemsBySlotId = { 100: [
+      { id: 1, slotId: 100, childId: 10, indicatorCode: 'Ⅴ-4-3', activityName: '分類遊戲', indicatorText: '分類' },
+      { id: 2, slotId: 100, childId: 20, indicatorCode: null, activityName: '乙的活動', indicatorText: '' },
+      { id: 3, slotId: 100, childId: 20, indicatorCode: 'Ⅴ-1-6', activityName: '畫畫', indicatorText: '握筆' },
+    ] };
+    const overrides = [{ id: 1, planId: 1, childId: 20, itemId: 3, notAchieved: true, replaced: false, replacementText: '' }];
+    const blob = await generateMonthlyPlanDocxBlob({ plan, children, slots, itemsBySlotId, overrides });
+    const parsed = await parseMonthlyPlanDocxImport(new Uint8Array(await blob.arrayBuffer()));
+
+    const day = name => parsed.children.find(c => c.name === name).slots.find(s => s.weekIndex === 1 && s.weekday === 1).items.map(i => i.activityName);
+    expect(day('甲甲')).toEqual(['分類遊戲']);
+    expect(day('乙乙')).toEqual(['乙的活動', '畫畫']);
+    expect(parsed.children.find(c => c.name === '乙乙').overrides).toEqual([
+      { weekIndex: 1, weekday: 1, itemIndex: 1, notAchieved: true, replaced: false, replacementText: '' },
+    ]);
+    expect(parsed.warnings).toEqual([]);
   });
 
   it('活動名稱、指標內容、替代活動裡的 & < > " 匯出再匯入一字不差', async () => {
@@ -66,7 +88,7 @@ describe('parseMonthlyPlanDocxImport (round-trip against our own generateMonthly
     const blob = await generateMonthlyPlanDocxBlob({ plan, children, slots, itemsBySlotId, overrides });
     const parsed = await parseMonthlyPlanDocxImport(new Uint8Array(await blob.arrayBuffer()));
     expect(parsed.children[0].name).toBe('趙萬竑');
-    expect(parsed.slotsByTier['Ⅴ'][0].items).toEqual([{ indicatorCode: 'Ⅴ-4-3', activityName: '分類<遊戲>', indicatorText: '依"形狀" & 顏色' }]);
+    expect(parsed.children[0].slots[0].items).toEqual([{ indicatorCode: 'Ⅴ-4-3', activityName: '分類<遊戲>', indicatorText: '依"形狀" & 顏色' }]);
     expect(parsed.children[0].overrides[0].replacementText).toBe('請假&補課');
   });
 
@@ -80,7 +102,7 @@ describe('parseMonthlyPlanDocxImport (round-trip against our own generateMonthly
     const parsed = await parseMonthlyPlanDocxImport(new Uint8Array(await blob.arrayBuffer()));
 
     expect(parsed.warnings).toEqual([]);
-    expect(parsed.slotsByTier['Ⅵ'][0].items).toEqual([{ indicatorCode: 'Ⅵ-1-1', activityName: '', indicatorText: '會手心朝下丟球或東西' }]);
+    expect(parsed.children[0].slots[0].items).toEqual([{ indicatorCode: 'Ⅵ-1-1', activityName: '', indicatorText: '會手心朝下丟球或東西' }]);
   });
 
   // Word shows a raw \n inside <w:t> as a space: each typed line must be its own <w:br/> line.
@@ -100,6 +122,6 @@ describe('parseMonthlyPlanDocxImport (round-trip against our own generateMonthly
     expect(documentXml).not.toMatch(/<w:t[^>]*>[^<]*\n[^<]*<\/w:t>/);
 
     const parsed = await parseMonthlyPlanDocxImport(bytes);
-    expect(parsed.slotsByTier['Ⅵ'][0].items).toEqual(items);
+    expect(parsed.children[0].slots[0].items).toEqual(items);
   });
 });

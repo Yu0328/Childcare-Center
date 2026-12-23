@@ -22,6 +22,7 @@ import { downloadBlob } from '../export/downloadBlob.js';
 import { oneAtATime } from './oneAtATime.js';
 import { discardInput } from './unsavedInput.js';
 import { applyTapOrder, finalChildIds } from '../domain/childOrder.js';
+import { logProblem } from './problemLog.js';
 
 // Loads everything the render pass needs in one pass: the plan's still-existing children (a
 // child deleted elsewhere after being added to this plan is silently skipped rather than
@@ -436,6 +437,7 @@ export async function renderMonthlyPlanEditorView(
       downloadBlob(blob, `${plan.period}課程月計畫.docx`);
       if (errorEl) errorEl.textContent = '';
     } catch (err) {
+      logProblem('月計畫：匯出', err);
       if (errorEl) errorEl.textContent = `匯出失敗，請再試一次（${err?.message || err}）`;
     }
   }));
@@ -475,6 +477,7 @@ export async function renderMonthlyPlanEditorView(
 
       await renderMonthlyPlanEditorView(container, { plan: updatedPlan, onBack });
     } catch (err) {
+      logProblem('月計畫：更新', err);
       container.querySelector('[data-error="manage-children"]').textContent = '更新失敗，請再試一次';
     }
   }));
@@ -760,6 +763,7 @@ export async function renderMonthlyPlanEditorView(
         await addPlanSlotItem({ slotId: slot.id, indicatorCode, activityName, indicatorText, childId: child.id });
         await refreshCellAndPanel();
       } catch (err) {
+        logProblem('月計畫：新增', err);
         panelItems.querySelector('[data-action="add-item"] [data-error]').textContent = '新增失敗，請再試一次';
       }
     }));
@@ -803,6 +807,7 @@ export async function renderMonthlyPlanEditorView(
           });
           await refreshCellAndPanel();
         } catch (err) {
+          logProblem('月計畫：儲存', err);
           console.error(err);
           showToast('儲存失敗，請再試一次');
         }

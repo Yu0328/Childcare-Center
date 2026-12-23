@@ -13,6 +13,7 @@ import { toRocDate } from '../export/rocDate.js';
 import { wireScrollShade } from './scrollShade.js';
 import { formPopupMarkup, wireFormPopup } from './formPopup.js';
 import { oneAtATime } from './oneAtATime.js';
+import { logProblem } from './problemLog.js';
 
 export async function renderChildListView(
   container,
@@ -112,6 +113,7 @@ export async function renderChildListView(
         await deleteChild(child.id);
         await keepScroll(() => renderChildListView(container, { onSelectChild, confirmDelete, onBack, reportType }));
       } catch (err) {
+        logProblem('幼兒：刪除', err);
         container.querySelector('[data-error="delete"]').textContent = '刪除失敗，請再試一次';
       }
     }));
@@ -137,6 +139,7 @@ export async function renderChildListView(
       await addChild({ name, birthDate });
       await keepScroll(() => renderChildListView(container, { onSelectChild, confirmDelete, onBack, reportType }));
     } catch (err) {
+      logProblem('幼兒：新增', err);
       const form = container.querySelector('[data-action="add-child"]');
       let errorEl = form.querySelector('[data-error]');
       if (!errorEl) {

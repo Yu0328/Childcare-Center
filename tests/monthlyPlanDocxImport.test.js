@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import JSZip from 'jszip';
-import { parsePeriodFromTitleText, extractTitleText, parseChildNameCell, splitChildTables, parseExportedDayCellItems, parseLegacyDayCellItems, parseDayCellItems, buildSlotsAndOverrides, parseMonthlyPlanDocxImport } from '../src/import/monthlyPlanDocxImport.js';
+import { parsePeriodFromTitleText, extractTitleText, parseChildNameCell, splitChildTables, parseExportedDayCellItems, parseLegacyDayCellItems, parseDayCellItems, slotsAndOverrides, parseMonthlyPlanDocxImport } from '../src/import/monthlyPlanDocxImport.js';
 
 function zipWith({ headerXml, documentXml }) {
   const zip = new JSZip();
@@ -340,78 +340,28 @@ describe('parseDayCellItems', () => {
   });
 });
 
-describe('buildSlotsAndOverrides', () => {
+describe('slotsAndOverrides', () => {
   const item = (over = {}) => ({ indicatorCode: 'Ⅲ-1-2', activityName: '換一隻手', indicatorText: '文字', notAchieved: false, replaced: false, replacementText: '', ...over });
 
-  it('uses the first same-tier child\'s cell as the canonical slot content', () => {
-    const children = [
-      { name: '甲', tier: 'Ⅲ', days: [{ weekIndex: 1, weekday: 1, items: [item()] }] },
-      { name: '乙', tier: 'Ⅲ', days: [{ weekIndex: 1, weekday: 1, items: [item()] }] },
-    ];
-    const { slotsByTier } = buildSlotsAndOverrides(children);
-    expect(slotsByTier.get('Ⅲ')).toEqual([
-      { weekIndex: 1, weekday: 1, items: [{ indicatorCode: 'Ⅲ-1-2', activityName: '換一隻手', indicatorText: '文字' }] },
+  it('每一天的內容是這位幼兒自己的，不帶標記欄位', () => {
+    const child = { name: '甲', tier: 'Ⅲ', days: [{ weekIndex: 1, weekday: 1, items: [item({ notAchieved: true })] }] };
+    expect(slotsAndOverrides(child)).toEqual({
+      name: '甲', tier: 'Ⅲ',
+      slots: [{ weekIndex: 1, weekday: 1, items: [{ indicatorCode: 'Ⅲ-1-2', activityName: '換一隻手', indicatorText: '文字' }] }],
+      overrides: [{ weekIndex: 1, weekday: 1, itemIndex: 0, notAchieved: true, replaced: false, replacementText: '' }],
+    });
+  });
+
+  it('標記記的是第幾個項目；沒有標記的項目不會列入', () => {
+    const child = { name: '乙', tier: null, days: [{ weekIndex: 2, weekday: 3, items: [item(), item({ replaced: true, replacementText: '請假' })] }] };
+    expect(slotsAndOverrides(child).overrides).toEqual([
+      { weekIndex: 2, weekday: 3, itemIndex: 1, notAchieved: false, replaced: true, replacementText: '請假' },
     ]);
-  });
-
-  it('records a per-child override by item index without touching canonical content', () => {
-    const children = [
-      { name: '甲', tier: 'Ⅲ', days: [{ weekIndex: 1, weekday: 1, items: [item()] }] },
-      { name: '乙', tier: 'Ⅲ', days: [{ weekIndex: 1, weekday: 1, items: [item({ notAchieved: true })] }] },
-    ];
-    const { children: withOverrides } = buildSlotsAndOverrides(children);
-    expect(withOverrides[0].overrides).toEqual([]);
-    expect(withOverrides[1].overrides).toEqual([
-      { weekIndex: 1, weekday: 1, itemIndex: 0, notAchieved: true, replaced: false, replacementText: '' },
-    ]);
-  });
-
-  it('a same-tier child\'s extra item has nothing to attach to: its mark is dropped and the day reported, no crash', () => {
-    const children = [
-      { name: '甲', tier: 'Ⅲ', days: [{ weekIndex: 1, weekday: 1, items: [item()] }] },
-      { name: '乙', tier: 'Ⅲ', days: [{ weekIndex: 1, weekday: 1, items: [item(), item({ replaced: true })] }] },
-    ];
-    const { children: withOverrides, mismatches } = buildSlotsAndOverrides(children);
-    expect(withOverrides[1].overrides).toEqual([]);
-    expect(mismatches).toEqual([{ name: '乙', canonicalName: '甲', tier: 'Ⅲ', days: ['第1週星期一'], droppedMarks: 1 }]);
-  });
-
-  it('同階段孩子某天內容順序不同時，請假／未達成標記跟著「同一個項目」走，不是跟著第幾個', () => {
-    const a = item({ activityName: '甲活動' });
-    const b = item({ activityName: '乙活動' });
-    const children = [
-      { name: '甲', tier: 'Ⅲ', days: [{ weekIndex: 2, weekday: 3, items: [a, b] }] },
-      { name: '乙', tier: 'Ⅲ', days: [{ weekIndex: 2, weekday: 3, items: [{ ...b, notAchieved: true }, a] }] },
-    ];
-    const { children: withOverrides, mismatches } = buildSlotsAndOverrides(children);
-    expect(withOverrides[1].overrides).toEqual([
-      { weekIndex: 2, weekday: 3, itemIndex: 1, notAchieved: true, replaced: false, replacementText: '' },
-    ]);
-    expect(mismatches).toEqual([{ name: '乙', canonicalName: '甲', tier: 'Ⅲ', days: ['第2週星期三'], droppedMarks: 0 }]);
-  });
-
-  it('認不出階段的孩子，保留他自己格子裡的內容，讓預覽在選好階段後使用', () => {
-    const children = [{ name: '丙', tier: null, days: [{ weekIndex: 1, weekday: 2, items: [item({ activityName: '自己的' })] }] }];
-    const { slotsByTier, children: out } = buildSlotsAndOverrides(children);
-    expect(slotsByTier.size).toBe(0);
-    expect(out[0].slots).toEqual([
-      { weekIndex: 1, weekday: 2, items: [{ indicatorCode: 'Ⅲ-1-2', activityName: '自己的', indicatorText: '文字' }] },
-    ]);
-  });
-
-  it('keeps different tiers independent', () => {
-    const children = [
-      { name: '甲', tier: 'Ⅲ', days: [{ weekIndex: 1, weekday: 1, items: [item()] }] },
-      { name: '乙', tier: 'Ⅴ', days: [{ weekIndex: 1, weekday: 1, items: [item({ activityName: '不同內容' })] }] },
-    ];
-    const { slotsByTier } = buildSlotsAndOverrides(children);
-    expect(slotsByTier.get('Ⅲ')[0].items[0].activityName).toBe('換一隻手');
-    expect(slotsByTier.get('Ⅴ')[0].items[0].activityName).toBe('不同內容');
   });
 });
 
 describe('parseMonthlyPlanDocxImport', () => {
-  it('assembles period, children, slotsByTier, and warns on missing/unrecognized data', async () => {
+  it('assembles period and children, and warns on missing/unrecognized data', async () => {
     const zip = new JSZip();
     zip.file(
       'word/header1.xml',
@@ -432,7 +382,7 @@ describe('parseMonthlyPlanDocxImport', () => {
     expect(parsed.period).toBe('115年06月');
     expect(parsed.children).toHaveLength(1);
     expect(parsed.children[0]).toMatchObject({ name: '趙萬竑', tier: 'Ⅴ' });
-    expect(parsed.slotsByTier['Ⅴ'][0]).toMatchObject({ weekIndex: 1, weekday: 1, items: [{ indicatorCode: 'Ⅴ-4-3', activityName: '分類遊戲' }] });
+    expect(parsed.children[0].slots[0]).toMatchObject({ weekIndex: 1, weekday: 1, items: [{ indicatorCode: 'Ⅴ-4-3', activityName: '分類遊戲' }] });
     expect(parsed.warnings).toEqual([]);
   });
 

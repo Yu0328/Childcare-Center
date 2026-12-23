@@ -2,6 +2,7 @@ import { escapeHtml } from './escapeHtml.js';
 import { nestedEntryFormDialog, wireNestedEntryForm } from './formPopup.js';
 import { discardInput } from './unsavedInput.js';
 import { oneAtATime } from './oneAtATime.js';
+import { logProblem } from './problemLog.js';
 
 // The 「套用其他幼兒…」 popup shared by 適性紀錄's course plan and 課程月計畫: pick one other child,
 // confirm what will be replaced, copy. Always a popup, desktop too.
@@ -64,6 +65,7 @@ export function renderCopyFromChildPanel(
       if (!confirmCopy(await confirmMessage(source.id))) return;
       await copy(source.id);
     } catch (err) {
+      logProblem('套用其他幼兒', err);
       form.querySelector('[data-error="copy"]').textContent = '套用失敗，請再試一次';
       return;
     }

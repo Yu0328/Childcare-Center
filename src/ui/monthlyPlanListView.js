@@ -13,6 +13,7 @@ import { wireScrollShade } from './scrollShade.js';
 import { keepScroll } from './keepScroll.js';
 import { formPopupMarkup, wireFormPopup } from './formPopup.js';
 import { oneAtATime } from './oneAtATime.js';
+import { logProblem } from './problemLog.js';
 
 export async function renderMonthlyPlanListView(
   container,
@@ -102,6 +103,7 @@ export async function renderMonthlyPlanListView(
         await deleteMonthlyCoursePlan(plan.id);
         await renderMonthlyPlanListView(container, { onSelectPlan, onBack, confirmDelete });
       } catch (err) {
+        logProblem('月計畫清單：刪除', err);
         container.querySelector('[data-error="delete"]').textContent = '刪除失敗，請再試一次';
       }
     }));
@@ -141,6 +143,7 @@ export async function renderMonthlyPlanListView(
 
       await keepScroll(() => onSelectPlan(plan));
     } catch (err) {
+      logProblem('月計畫清單：新增', err);
       errorEl.textContent = '新增失敗，請再試一次';
     }
   }));

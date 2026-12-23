@@ -4,16 +4,15 @@ import { listMonthlyCoursePlans, listPlanSlotsForPlan, listPlanSlotItems, listCh
 import { renderMonthlyPlanImportPreviewView } from '../src/ui/monthlyPlanImportPreviewView.js';
 import { waitFor } from './helpers.js';
 
+const SLOTS = [
+  { weekIndex: 1, weekday: 1, items: [{ indicatorCode: 'Ⅴ-4-3', activityName: '分類遊戲', indicatorText: '能依形狀或顏色分類' }] },
+];
+
 function buildParsed(overrides = {}) {
   return {
     period: '115年06月',
     warnings: [],
-    slotsByTier: {
-      'Ⅴ': [
-        { weekIndex: 1, weekday: 1, items: [{ indicatorCode: 'Ⅴ-4-3', activityName: '分類遊戲', indicatorText: '能依形狀或顏色分類' }] },
-      ],
-    },
-    children: [{ name: '趙萬竑', tier: 'Ⅴ', overrides: [{ weekIndex: 1, weekday: 1, itemIndex: 0, notAchieved: true, replaced: false, replacementText: '' }] }],
+    children: [{ name: '趙萬竑', tier: 'Ⅴ', slots: SLOTS, overrides: [{ weekIndex: 1, weekday: 1, itemIndex: 0, notAchieved: true, replaced: false, replacementText: '' }] }],
     ...overrides,
   };
 }
@@ -69,8 +68,8 @@ describe('renderMonthlyPlanImportPreviewView', () => {
     const container = document.createElement('div');
     let imported = false;
     const parsed = buildParsed({ children: [
-      { name: '趙萬竑', tier: 'Ⅴ', overrides: [{ weekIndex: 1, weekday: 1, itemIndex: 0, notAchieved: true, replaced: false, replacementText: '' }] },
-      { name: '鍾晴妍', tier: 'Ⅴ', overrides: [] },
+      { name: '趙萬竑', tier: 'Ⅴ', slots: SLOTS, overrides: [{ weekIndex: 1, weekday: 1, itemIndex: 0, notAchieved: true, replaced: false, replacementText: '' }] },
+      { name: '鍾晴妍', tier: 'Ⅴ', overrides: [], slots: SLOTS },
     ] });
     await renderMonthlyPlanImportPreviewView(container, { parsed, onCancel: () => {}, onImported: () => { imported = true; } });
     container.querySelector('[data-action="confirm-import"]').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
@@ -131,7 +130,7 @@ describe('renderMonthlyPlanImportPreviewView', () => {
 
   it('shows an unselected placeholder (not a false-looking default tier) when tier detection failed', async () => {
     const container = document.createElement('div');
-    const parsed = buildParsed({ children: [{ name: '趙萬竑', tier: null, overrides: [] }] });
+    const parsed = buildParsed({ children: [{ name: '趙萬竑', tier: null, overrides: [], slots: SLOTS }] });
     await renderMonthlyPlanImportPreviewView(container, { parsed, onCancel: () => {}, onImported: () => {} });
 
     const tierSelect = container.querySelector('[data-child-tier="0"]');
@@ -141,7 +140,7 @@ describe('renderMonthlyPlanImportPreviewView', () => {
 
   it('rejects submit with no tier chosen (detection failed, placeholder left as-is) and persists nothing', async () => {
     const container = document.createElement('div');
-    const parsed = buildParsed({ children: [{ name: '趙萬竑', tier: null, overrides: [] }] });
+    const parsed = buildParsed({ children: [{ name: '趙萬竑', tier: null, overrides: [], slots: SLOTS }] });
     let imported = false;
     await renderMonthlyPlanImportPreviewView(container, { parsed, onCancel: () => {}, onImported: () => { imported = true; } });
 
@@ -159,26 +158,25 @@ describe('renderMonthlyPlanImportPreviewView', () => {
     expect(await listChildren()).toEqual([]);
   });
 
-  it('rejects submit when the (manually corrected) tier has no matching parsed course content, instead of silently creating an empty plan', async () => {
+  it('同階段的兩位幼兒各自匯入自己的內容和標記', async () => {
+    const [first, second] = [await addChild({ name: '甲', birthDate: '2024-07-01' }), await addChild({ name: '乙', birthDate: '2024-07-02' })];
+    const day = (...names) => [{ weekIndex: 1, weekday: 1, items: names.map(activityName => ({ indicatorCode: null, activityName, indicatorText: '' })) }];
+    const mark = { weekIndex: 1, weekday: 1, itemIndex: 1, notAchieved: true, replaced: false, replacementText: '' };
+    const parsed = buildParsed({ children: [
+      { name: '甲', tier: 'Ⅴ', overrides: [], slots: day('甲的') }, { name: '乙', tier: 'Ⅴ', overrides: [mark], slots: day('乙一', '乙二') },
+    ] });
     const container = document.createElement('div');
-    // slotsByTier only has content for 'Ⅴ'; the user corrects this child to 'Ⅰ', which has none.
-    const parsed = buildParsed({ children: [{ name: '趙萬竑', tier: null, overrides: [] }] });
     let imported = false;
     await renderMonthlyPlanImportPreviewView(container, { parsed, onCancel: () => {}, onImported: () => { imported = true; } });
-
-    container.querySelector('[data-child-new-name="0"]').value = '趙萬竑';
-    container.querySelector('[data-child-new-birthDate-year="0"]').value = '2024';
-    container.querySelector('[data-child-new-birthDate-month="0"]').value = '7';
-    container.querySelector('[data-child-new-birthDate-day="0"]').value = '1';
-    container.querySelector('[data-child-tier="0"]').value = 'Ⅰ';
-
     container.querySelector('[data-action="confirm-import"]').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
-    await waitFor(() => container.querySelector('[data-error]').textContent.length > 0);
+    await waitFor(() => imported);
 
-    expect(imported).toBe(false);
-    expect(container.querySelector('[data-error]').textContent).toContain('找不到');
-    expect(await listMonthlyCoursePlans()).toEqual([]);
-    expect(await listChildren()).toEqual([]); // no orphan child left behind either
+    const [plan] = await listMonthlyCoursePlans();
+    const [slot, ...others] = await listPlanSlotsForPlan(plan.id);
+    expect(others).toEqual([]);
+    const items = await listPlanSlotItems(slot.id);
+    expect(items.map(i => [i.childId, i.activityName])).toEqual([[first.id, '甲的'], [second.id, '乙一'], [second.id, '乙二']]);
+    expect((await listChildItemOverridesForPlan(plan.id)).map(o => [o.childId, o.itemId])).toEqual([[second.id, items[2].id]]);
   });
 
   it('認不出階段、但檔案裡有自己內容的孩子：老師選好階段後，用他自己的內容匯入', async () => {
@@ -206,8 +204,8 @@ describe('renderMonthlyPlanImportPreviewView', () => {
     const container = document.createElement('div');
     const parsed = buildParsed({
       children: [
-        { name: '甲', tier: 'Ⅴ', overrides: [] },
-        { name: '乙', tier: 'Ⅴ', overrides: [] },
+        { name: '甲', tier: 'Ⅴ', overrides: [], slots: SLOTS },
+        { name: '乙', tier: 'Ⅴ', overrides: [], slots: SLOTS },
       ],
     });
     let imported = false;

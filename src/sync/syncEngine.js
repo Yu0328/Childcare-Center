@@ -72,6 +72,7 @@ export function createSyncEngine({
   drive, resolveConflicts, onStatus = () => {}, debounceMs = 2000,
   // Resolves 'delete', 'keep' (upload them again), or anything else for "not decided yet".
   confirmMassDelete = async () => 'delete',
+  onProblem = () => {},
 }) {
   let status = {
     phase: 'idle', textSyncedAt: null, photoSyncedAt: null, photoPending: 0, needsReview: 0,
@@ -438,7 +439,9 @@ export function createSyncEngine({
     // The header only ever says "同步失敗"; the console is the one place the real cause shows up
     // when a single browser fails and the others don't. uid/store only — the payload is PII.
     for (const result of textResults) {
-      if (!result.ok) console.error('sync record failed', result.item.store, result.item.uid, result.error);
+      if (result.ok) continue;
+      console.error('sync record failed', result.item.store, result.item.uid, result.error);
+      onProblem(result.error);
     }
 
     const done = setStatus({
@@ -478,6 +481,7 @@ export function createSyncEngine({
         if (err instanceof AuthExpiredError) return setStatus({ phase: 'auth', error: 'AUTH_EXPIRED' });
         if (err instanceof DriveFormatError) return setStatus({ phase: 'format', error: 'FORMAT' });
         console.error('sync failed', err);
+        onProblem(err);
         return setStatus({ phase: 'error', error: 'NETWORK' });
       } finally {
         running = null;

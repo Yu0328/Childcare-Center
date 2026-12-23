@@ -27,7 +27,7 @@ document.addEventListener('DOMContentLoaded', () => {
     exportButton: document.getElementById('export-backup'),
     importInput: document.getElementById('import-backup'),
   });
-  CFormApp.mountApp(document.getElementById('app'));
+  CFormApp.mountApp(document.getElementById('app'), { version: '${createHash('sha256').update(js).digest('hex').slice(0, 12)}' });
 });
 `;
 // Allow exactly this one script by hash instead of 'unsafe-inline', so markup that ever slips past

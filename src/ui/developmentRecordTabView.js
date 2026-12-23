@@ -8,6 +8,7 @@ import { escapeHtml } from './escapeHtml.js';
 import { formPopupMarkup, wireFormPopup, wireEditForm } from './formPopup.js';
 import { wireRowClickEdit } from './rowClickEdit.js';
 import { oneAtATime } from './oneAtATime.js';
+import { logProblem } from './problemLog.js';
 
 // A reference checkbox reflects the 課程計畫表 entry it's tied to: only when EVERY one of its
 // occurrences was 請假 or 更換課程 (the activity never actually happened) does the checkbox read
@@ -203,6 +204,7 @@ export async function renderDevelopmentRecordTab(
       await addDevelopmentRecordEntry({ reportId: report.id, domain, courseEntryIds, narrative });
       onChange();
     } catch (err) {
+      logProblem('發展紀錄：新增', err);
       container.querySelector('[data-action="add-record"] [data-error]').textContent = '新增失敗，請再試一次';
     }
   }));
@@ -214,6 +216,7 @@ export async function renderDevelopmentRecordTab(
         await deleteDevelopmentRecordEntry(record.id);
         onChange();
       } catch (err) {
+        logProblem('發展紀錄：刪除', err);
         // The entry stays visible; say so rather than looking like a dead button.
         showToast('刪除失敗，請再試一次');
       }
@@ -242,6 +245,7 @@ export async function renderDevelopmentRecordTab(
         await updateDevelopmentRecordEntry(record.id, { domain, courseEntryIds, narrative });
         onChange();
       } catch (err) {
+        logProblem('發展紀錄：更新', err);
         editForm.querySelector('[data-error]').textContent = '更新失敗，請再試一次';
       }
     }));

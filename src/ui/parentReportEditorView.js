@@ -13,6 +13,7 @@ import { captureDrafts, restoreDrafts } from './unsavedInput.js';
 import { openTodayWordCheck } from './todayWordCheckPopup.js';
 import { findTodayWords } from '../domain/findTodayWords.js';
 import { renderCopyCoursePlanPanel } from './copyCoursePlanPanel.js';
+import { logProblem } from './problemLog.js';
 
 const TABS = [
   { key: 'coursePlan', label: '課程計畫表', render: renderCoursePlanTab },
@@ -97,6 +98,7 @@ export async function renderParentReportEditorView(container, { child, report, o
       downloadParentReportDocx(blob, `${child.name}-適性紀錄-${report.period}.docx`);
       if (errorEl) errorEl.textContent = '';
     } catch (err) {
+      logProblem('適性紀錄：匯出', err);
       if (errorEl) errorEl.textContent = `匯出失敗，請再試一次（${err?.message || err}）`;
     }
   }));

@@ -4,6 +4,7 @@ import { planCoursePlanAggregation, applyCoursePlanAggregation } from '../domain
 import { escapeHtml } from './escapeHtml.js';
 import { headerButtonLabel } from './headerButtonLabel.js';
 import { oneAtATime } from './oneAtATime.js';
+import { logProblem } from './problemLog.js';
 
 function unresolvedListHtml(unresolved) {
   if (unresolved.length === 0) return '';
@@ -198,6 +199,7 @@ export async function renderAggregateCoursePlanView(container, { child, onCreate
           render();
         }
       } catch (err) {
+        logProblem('彙整：建立', err);
         errorEl.textContent = '建立失敗，請再試一次';
       }
     }));

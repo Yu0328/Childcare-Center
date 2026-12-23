@@ -1,4 +1,5 @@
 import { showToast } from './toast.js';
+import { logProblem } from './problemLog.js';
 
 // Wraps an async click/submit handler so a double click (or an impatient second tap while a save is
 // still running) doesn't run it twice — which stored duplicate children/forms/entries and imported
@@ -21,6 +22,7 @@ export function oneAtATime(handler) {
     try {
       return await handler(event);
     } catch (err) {
+      logProblem('按鈕：操作', err);
       console.error(err);
       showToast('操作失敗，請再試一次');
     } finally {

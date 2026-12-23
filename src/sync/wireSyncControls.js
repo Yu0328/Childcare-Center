@@ -20,6 +20,7 @@ import { createSyncEngine } from './syncEngine.js';
 import { renderSignInChoiceView } from '../ui/signInChoiceView.js';
 import { renderSyncHeader } from '../ui/syncHeader.js';
 import { renderConflictResolveView } from '../ui/conflictResolveView.js';
+import { logProblem } from '../ui/problemLog.js';
 
 export function wireSyncControls({
   clientId,
@@ -105,6 +106,7 @@ export function wireSyncControls({
   }
 
   const engine = createEngine({
+    onProblem: err => logProblem('同步', err),
     drive,
     resolveConflicts,
     confirmMassDelete,

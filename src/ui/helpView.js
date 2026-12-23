@@ -2,6 +2,8 @@ import { HELP_CHAPTERS, HELP_VIDEOS, HELP_VIDEO_OUTDATED, OUTDATED_NOTE } from '
 import { headerButtonLabel } from './headerButtonLabel.js';
 import { isMobile } from './formPopup.js';
 import { mountDemo } from './helpDemo.js';
+import { problemReport } from './problemLog.js';
+import { showToast } from './toast.js';
 
 // 操作說明: a 手機版／電腦版 switch, the 完整操作教學 video for that switch with its chapter list,
 // then — as backup to the video — every chapter as a card that opens and closes. Several
@@ -82,8 +84,27 @@ export async function renderHelpView(container, { onBack, hosted = false }) {
           </section>`
         ).join('')}
       </div>
+      <section class="help-problem" aria-labelledby="help-problem-title">
+        <h3 class="help-section-title" id="help-problem-title">遇到問題？<small>把下面的內容複製，傳給協助你的人；裡面沒有幼兒姓名和紀錄內容，也不會自動傳出去</small></h3>
+        <textarea rows="6" readonly aria-labelledby="help-problem-title"></textarea>
+        <button type="button" class="btn btn--outline btn--small" data-action="copy-problems">複製問題資訊</button>
+      </section>
     </div>
   `;
+
+  const problemText = container.querySelector('.help-problem textarea');
+  problemText.defaultValue = problemReport();
+  container.querySelector('[data-action="copy-problems"]').addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(problemText.value);
+      showToast('已複製');
+    } catch {
+      // No clipboard here (an old browser, or permission refused): leave the text selected instead.
+      problemText.focus();
+      problemText.select();
+      showToast('已選取文字，請自行複製');
+    }
+  });
 
   // On the web: drop the 「此功能僅網頁版提供」 notes and the tip that's only about the offline file.
   if (hosted) container.querySelectorAll('.help-webonly, .help-offlineonly').forEach(note => note.remove());

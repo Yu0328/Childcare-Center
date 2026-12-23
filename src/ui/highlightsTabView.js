@@ -12,6 +12,7 @@ import { wireRowClickEdit } from './rowClickEdit.js';
 import { oneAtATime } from './oneAtATime.js';
 import { mountCaptionEditor } from './highlightCaptionEditor.js';
 import { wirePhotoDragSwap } from './photoDragSwap.js';
+import { logProblem } from './problemLog.js';
 
 // Every thumbnail's object URL pins its photo in memory until revoked. Each render revokes the
 // previous render's, so a report with many photos doesn't keep piling up copies on every tab
@@ -211,6 +212,7 @@ export async function renderHighlightsTab(
       pendingPhotos[i] = { ...compressed, photoUid: newUid() };
       drawPendingSlot(i);
     } catch (err) {
+      logProblem('點滴分享：照片讀取', err);
       pendingPhotos[i] = null;
       container.querySelector(`[data-preview-slot="${i}"]`).textContent = '照片讀取失敗';
     }
@@ -275,6 +277,7 @@ export async function renderHighlightsTab(
       await addHighlightEntry({ reportId: report.id, photos, ...fields });
       onChange();
     } catch (err) {
+      logProblem('點滴分享：新增', err);
       errorEl.textContent = '新增失敗，請再試一次';
     }
   }));
@@ -286,6 +289,7 @@ export async function renderHighlightsTab(
         await deleteHighlightEntry(entry.id);
         onChange();
       } catch (err) {
+        logProblem('點滴分享：刪除', err);
         // The entry stays visible; say so rather than looking like a dead button.
         showToast('刪除失敗，請再試一次');
       }
@@ -304,6 +308,7 @@ export async function renderHighlightsTab(
           await removeHighlightPhoto(entry.id, photo.storedIndex);
           onChange();
         } catch (err) {
+          logProblem('點滴分享：移除照片', err);
           container.querySelector(`[data-highlight-entry="${entry.id}"]`).appendChild(
             Object.assign(document.createElement('p'), { className: 'field-error', textContent: '移除照片失敗，請再試一次' })
           );
@@ -369,6 +374,7 @@ function wireHighlightEditForm(entry, editForm, cancelButton, onChange) {
       await saveHighlightEdit(entry.id, { photoOrder: order.map(i => entry.photos[i].storedIndex), fields });
       onChange();
     } catch (err) {
+      logProblem('點滴分享：更新', err);
       errorEl.textContent = '更新失敗，請再試一次';
     }
   }));

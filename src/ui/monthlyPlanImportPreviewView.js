@@ -7,6 +7,7 @@ import { headerButtonLabel } from './headerButtonLabel.js';
 import { currentRocYear, periodSelectsHtml, parsePeriod } from './periodFields.js';
 import { birthDateSelectsHtml, wireBirthDateSelects, parseBirthDateSelects } from './birthDateField.js';
 import { oneAtATime } from './oneAtATime.js';
+import { logProblem } from './problemLog.js';
 
 const NEW_CHILD_VALUE = '__new__';
 
@@ -151,13 +152,11 @@ async function renderAsync(container, { parsed, onCancel, onImported }) {
     try {
       // Validation pre-pass: touch nothing in IndexedDB yet. Every included child must
       // resolve cleanly (new-child fields filled in, existing-child lookup succeeds, tier
-      // matches a real slotsByTier entry) before any addChild/addMonthlyCoursePlan write
+      // chosen) before any addChild/addMonthlyCoursePlan write
       // happens — otherwise a later child's validation failure would leave an earlier
       // child's addChild already committed as an orphan, and resubmitting after the fix
       // would create it again as a duplicate.
       const resolutions = [];
-      // A child whose tier wasn't recognized brings its own content for the tier picked for it.
-      const slotsByTier = { ...parsed.slotsByTier };
       for (const index of includedIndexes) {
         const select = container.querySelector(`[data-child-select="${index}"]`);
         const tier = container.querySelector(`[data-child-tier="${index}"]`).value;
@@ -179,12 +178,7 @@ async function renderAsync(container, { parsed, onCancel, onImported }) {
         }
 
         if (!tier) throw new Error(`請為「${label}」選擇月齡階段`);
-        if (!(tier in slotsByTier) && parsed.children[index].slots?.length) slotsByTier[tier] = parsed.children[index].slots;
-        if (!(tier in slotsByTier)) {
-          throw new Error(`找不到「${tier}」的課程內容，請確認「${label}」的階段是否正確`);
-        }
-
-        resolutions.push({ ...pending, tier, overrides: parsed.children[index].overrides });
+        resolutions.push({ ...pending, tier, slots: parsed.children[index].slots, overrides: parsed.children[index].overrides });
       }
 
       // Write pass: validation above already passed for every included child, so it's safe
@@ -192,22 +186,21 @@ async function renderAsync(container, { parsed, onCancel, onImported }) {
       const resolvedChildren = [];
       for (const r of resolutions) {
         const child = r.isNew ? await addChild({ name: r.name, birthDate: r.birthDate }) : r.child;
-        resolvedChildren.push({ child, tier: r.tier, overrides: r.overrides });
+        resolvedChildren.push({ child, tier: r.tier, slots: r.slots, overrides: r.overrides });
       }
 
       const childIds = resolvedChildren.map(rc => rc.child.id);
       const childTiers = Object.fromEntries(resolvedChildren.map(rc => [rc.child.id, rc.tier]));
       const plan = await addMonthlyCoursePlan({ period, childIds, childTiers, isNew: true });
 
-      // Every child gets their own copy of their tier's items (月計畫 items belong to one child).
+      // Every child gets the items of their own page (月計畫 items belong to one child).
       const itemIdsBySlotKey = new Map();
       for (const rc of resolvedChildren) {
-        const slots = slotsByTier[rc.tier] || [];
         const created = await addPlanItems({
           planId: plan.id, tier: rc.tier, childId: rc.child.id,
-          rows: slots.flatMap(({ weekIndex, weekday, items }) => items.map(item => ({ ...item, weekIndex, weekday }))),
+          rows: rc.slots.flatMap(({ weekIndex, weekday, items }) => items.map(item => ({ ...item, weekIndex, weekday }))),
         });
-        for (const slot of slots) {
+        for (const slot of rc.slots) {
           const itemIds = created.splice(0, slot.items.length).map(item => item.id);
           itemIdsBySlotKey.set(`${rc.child.id}:${slot.weekIndex}:${slot.weekday}`, itemIds);
         }
@@ -231,6 +224,7 @@ async function renderAsync(container, { parsed, onCancel, onImported }) {
 
       onImported();
     } catch (err) {
+      logProblem('匯入月計畫', err);
       errorEl.textContent = `匯入失敗，請再試一次（${err?.message || err}）`;
     }
   }));

@@ -7,6 +7,7 @@ import { birthDateSelectsHtml, wireBirthDateSelects, parseBirthDateSelects } fro
 import { headerButtonLabel } from './headerButtonLabel.js';
 import { currentRocYear, periodSelectsHtml, parsePeriod, combinedPeriod, splitPeriodRange } from './periodFields.js';
 import { oneAtATime } from './oneAtATime.js';
+import { logProblem } from './problemLog.js';
 
 const BIRTH_DATE_FIELDS = { yearFieldName: 'birthDate-year', monthFieldName: 'birthDate-month', dayFieldName: 'birthDate-day' };
 
@@ -160,6 +161,7 @@ export function renderImportPreviewView(container, { parsed, onCancel, onImporte
       }
       onImported();
     } catch (err) {
+      logProblem('匯入總表', err);
       errorEl.textContent = `匯入失敗，請再試一次（${err?.message || err}）`;
     }
   }));

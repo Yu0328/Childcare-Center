@@ -64,6 +64,7 @@ document.addEventListener('DOMContentLoaded', () => {
   });
   CFormApp.mountApp(document.getElementById('app'), {
     gate: syncControls.gate,
+    version: '${digest(js)}',
   });
 });
 // Fetched once the page is up, not on the first 匯出: a tab left open across an update could no

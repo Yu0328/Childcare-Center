@@ -1,5 +1,6 @@
 import { readSyncMode, writeSyncMode, readDisplayName, isOffline } from '../sync/googleAuth.js';
 import { oneAtATime } from './oneAtATime.js';
+import { logProblem } from './problemLog.js';
 
 // Official Google "G" logomark (4-color, per Google's brand guidelines for sign-in buttons —
 // must stay unmodified/unrecolored, unlike this app's other single-tone stroke icons).
@@ -72,6 +73,7 @@ export function renderSignInChoiceView(container, { onGoogle, onGuest }) {
     try {
       await onGoogle();
     } catch (err) {
+      logProblem('登入', err);
       errorEl.textContent = '登入失敗，請再試一次';
     } finally {
       googleButton.disabled = false;

@@ -3380,6 +3380,8 @@ fieldset.panel-form__field.import-preview__child legend {
 
 /* Chapters: cards that open and close. grid-template-rows 0fr→1fr animates the height. */
 .help-chapters { display: grid; gap: 0.6rem; }
+.help-problem { margin-top: 1.5rem; }
+.help-problem textarea { display: block; width: 100%; margin: 0.5rem 0; font-size: 0.8rem; }
 .help-ch { background: var(--surface); border: 1px solid var(--border); border-radius: 16px; transition: box-shadow 0.4s var(--help-ease); }
 .help-ch.is-open { box-shadow: var(--help-shadow-1); }
 .help-ch__heading { margin: 0; font-size: inherit; }

@@ -5,6 +5,7 @@ import {
   updateCourseOccurrence, updateDevelopmentRecordEntry, updateBehaviorObservation, updateHighlightEntry, updateHighlightCaptionPart,
 } from '../storage/parentReportDb.js';
 import { TODAY_WORDS } from '../domain/findTodayWords.js';
+import { logProblem } from './problemLog.js';
 
 const SAVE = {
   occurrence: (id, text) => updateCourseOccurrence(id, { note: text }),
@@ -64,7 +65,8 @@ export function openTodayWordCheck(hits) {
           const hit = hits[Number(field.dataset.todayField)];
           if (field.value !== hit.text) await SAVE[hit.kind](hit.id, field.value, hit);
         }
-      } catch {
+      } catch (err) {
+        logProblem('今天／今日檢查：儲存', err);
         dialog.querySelector('[data-error]').textContent = '儲存失敗，請再試一次';
         return;
       }

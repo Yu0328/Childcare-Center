@@ -8,6 +8,7 @@ import { wireScrollShade } from './scrollShade.js';
 import { keepScroll } from './keepScroll.js';
 import { formPopupMarkup, wireFormPopup } from './formPopup.js';
 import { oneAtATime } from './oneAtATime.js';
+import { logProblem } from './problemLog.js';
 
 export async function renderParentReportListView(
   container,
@@ -86,6 +87,7 @@ export async function renderParentReportListView(
         await deleteParentReport(report.id);
         await renderParentReportListView(container, { child, onSelectReport, onBack, confirmDelete });
       } catch (err) {
+        logProblem('適性紀錄清單：刪除', err);
         container.querySelector('[data-error="delete"]').textContent = '刪除失敗，請再試一次';
       }
     }));
@@ -101,6 +103,7 @@ export async function renderParentReportListView(
       await addParentReport({ childId: child.id, tier, period });
       await keepScroll(() => renderParentReportListView(container, { child, onSelectReport, onBack, confirmDelete }));
     } catch (err) {
+      logProblem('適性紀錄清單：新增', err);
       const form = container.querySelector('[data-action="add-report"]');
       let errorEl = form.querySelector('[data-error]');
       if (!errorEl) {

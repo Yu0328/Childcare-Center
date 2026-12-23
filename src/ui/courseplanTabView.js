@@ -9,6 +9,7 @@ import { toRocDate } from '../export/rocDate.js';
 import { formPopupMarkup, wireFormPopup, nestedEntryFormDialog, wireNestedEntryForm, wireEditForm } from './formPopup.js';
 import { wireRowClickEdit } from './rowClickEdit.js';
 import { oneAtATime } from './oneAtATime.js';
+import { logProblem } from './problemLog.js';
 
 // Which domain <details> cards are open persists across renders keyed by report.id, since
 // renderCoursePlanTab's own `container` is a brand-new, empty element on every call — its parent
@@ -357,6 +358,7 @@ export async function renderCoursePlanTab(
       openDomains.add(String(addedIndicator ? addedIndicator.domain : 'unknown'));
       onChange();
     } catch (err) {
+      logProblem('課程計畫：新增', err);
       container.querySelector('[data-action="add-entry"] [data-error]').textContent = '新增失敗，請再試一次';
     }
   }));
@@ -383,6 +385,7 @@ export async function renderCoursePlanTab(
         await deleteCoursePlanEntry(entry.id);
         onChange();
       } catch (err) {
+        logProblem('課程計畫：刪除', err);
         container.querySelector(`[data-course-entry="${entry.id}"]`).appendChild(
           Object.assign(document.createElement('p'), { className: 'field-error', textContent: '刪除失敗，請再試一次' })
         );
@@ -409,6 +412,7 @@ export async function renderCoursePlanTab(
         await updateCoursePlanEntry(entry.id, { indicatorCode, activityName, indicatorText });
         onChange();
       } catch (err) {
+        logProblem('課程計畫：更新', err);
         container.querySelector(`[data-entry-edit-form-for="${entry.id}"] [data-error]`).textContent = '更新失敗，請再試一次';
       }
     }));
@@ -435,6 +439,7 @@ export async function renderCoursePlanTab(
         await addCourseOccurrence({ entryId: entry.id, date, status, absent, courseChanged, note });
         onChange();
       } catch (err) {
+        logProblem('課程計畫：新增', err);
         container.querySelector(`[data-occurrence-form-for="${entry.id}"] [data-error]`).textContent = '新增失敗，請再試一次';
       }
     }));
@@ -446,6 +451,7 @@ export async function renderCoursePlanTab(
           await deleteCourseOccurrence(occurrence.id);
           onChange();
         } catch (err) {
+          logProblem('課程計畫：刪除', err);
           container.querySelector(`[data-course-occurrence="${occurrence.id}"]`).appendChild(
             Object.assign(document.createElement('p'), { className: 'field-error', textContent: '刪除失敗，請再試一次' })
           );
@@ -475,6 +481,7 @@ export async function renderCoursePlanTab(
           await updateCourseOccurrence(occurrence.id, { date, status, absent, courseChanged, note });
           onChange();
         } catch (err) {
+          logProblem('課程計畫：更新', err);
           container.querySelector(`[data-occurrence-edit-form-for="${occurrence.id}"] [data-error]`).textContent = '更新失敗，請再試一次';
         }
       }));

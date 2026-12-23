@@ -6,6 +6,7 @@ import { escapeHtml } from './escapeHtml.js';
 import { formPopupMarkup, wireFormPopup, wireEditForm } from './formPopup.js';
 import { wireRowClickEdit } from './rowClickEdit.js';
 import { oneAtATime } from './oneAtATime.js';
+import { logProblem } from './problemLog.js';
 
 function observationHeading(observation) {
   return observation.title ? `行為觀察－${observation.title}` : '行為觀察';
@@ -71,6 +72,7 @@ export async function renderBehaviorObservationTab(
       await addBehaviorObservation({ reportId: report.id, title, narrative });
       onChange();
     } catch (err) {
+      logProblem('行為觀察：新增', err);
       container.querySelector('[data-action="add-observation"] [data-error]').textContent = '新增失敗，請再試一次';
     }
   }));
@@ -82,6 +84,7 @@ export async function renderBehaviorObservationTab(
         await deleteBehaviorObservation(observation.id);
         onChange();
       } catch (err) {
+        logProblem('行為觀察：刪除', err);
         // The entry stays visible; say so rather than looking like a dead button.
         showToast('刪除失敗，請再試一次');
       }
@@ -100,6 +103,7 @@ export async function renderBehaviorObservationTab(
         await updateBehaviorObservation(observation.id, { title, narrative });
         onChange();
       } catch (err) {
+        logProblem('行為觀察：更新', err);
         container.querySelector(`[data-observation-edit-form-for="${observation.id}"] [data-error]`).textContent = '更新失敗，請再試一次';
       }
     }));

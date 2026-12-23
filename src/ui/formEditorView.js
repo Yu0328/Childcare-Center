@@ -10,6 +10,7 @@ import { keepScroll } from './keepScroll.js';
 import { nestedEntryFormDialog, wireNestedEntryForm, wireEditForm } from './formPopup.js';
 import { wireRowClickEdit } from './rowClickEdit.js';
 import { oneAtATime } from './oneAtATime.js';
+import { logProblem } from './problemLog.js';
 
 function statusRadios(id, { fieldAttr, idAttr, checkedStatus }) {
   return `
@@ -316,6 +317,7 @@ export async function renderFormEditorView(
       downloadDocx(blob, `${child.name}-${tierFormLabel(form.tier)}-${form.period}.docx`);
       if (errorEl) errorEl.textContent = '';
     } catch (err) {
+      logProblem('總表：匯出', err);
       if (errorEl) errorEl.textContent = `匯出失敗，請再試一次（${err?.message || err}）`;
     }
   }));
@@ -338,6 +340,7 @@ export async function renderFormEditorView(
       await addEntry({ formId: form.id, indicatorCode: code, date, status, note, activityName: activityName || undefined });
       await rerender(container.querySelector('[data-action="save-remark"]'));
     } catch (err) {
+      logProblem('總表：新增', err);
       if (errorEl) errorEl.textContent = '新增失敗，請再試一次';
     }
   }));
@@ -349,6 +352,7 @@ export async function renderFormEditorView(
         await deleteEntry(entry.id);
         await rerender();
       } catch (err) {
+        logProblem('總表：刪除', err);
         const errorEl = container.querySelector('[data-remark-form] [data-error]');
         if (errorEl) errorEl.textContent = '刪除失敗，請再試一次';
       }
@@ -372,6 +376,7 @@ export async function renderFormEditorView(
         await updateEntry(entry.id, { indicatorCode: code, date, status, note, activityName: activityName || undefined });
         await rerender(container.querySelector(`[data-remark-edit-save-for="${entry.id}"]`));
       } catch (err) {
+        logProblem('總表：更新', err);
         const errorEl = container.querySelector(`[data-remark-edit-form-for="${entry.id}"] [data-error]`);
         if (errorEl) errorEl.textContent = '更新失敗，請再試一次';
       }
@@ -394,6 +399,7 @@ export async function renderFormEditorView(
         await addEntry({ formId: form.id, indicatorCode: indicator.code, date, status, note });
         await rerender(container.querySelector(`[data-entry-save-for="${indicator.code}"]`));
       } catch (err) {
+        logProblem('總表：新增', err);
         const entryForm = container.querySelector(`[data-entry-form-for="${indicator.code}"]`);
         const errorEl = entryForm.querySelector('[data-error]');
         if (errorEl) errorEl.textContent = '新增失敗，請再試一次';
@@ -410,6 +416,7 @@ export async function renderFormEditorView(
         await deleteEntry(entry.id);
         await rerender();
       } catch (err) {
+        logProblem('總表：刪除', err);
         const indicatorBlockEl = container.querySelector(`[data-indicator-code="${entry.indicatorCode}"]`);
         let errorEl = indicatorBlockEl.querySelector('[data-error="delete"]');
         if (!errorEl) {
@@ -438,6 +445,7 @@ export async function renderFormEditorView(
         await updateEntry(entry.id, { date, status, note });
         await rerender(container.querySelector(`[data-entry-edit-save-for="${entry.id}"]`));
       } catch (err) {
+        logProblem('總表：更新', err);
         const errorEl = container.querySelector(`[data-entry-edit-form-for="${entry.id}"] [data-error]`);
         if (errorEl) errorEl.textContent = '更新失敗，請再試一次';
       }

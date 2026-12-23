@@ -13,7 +13,7 @@ import {
   listBehaviorObservationsForReport,
 } from '../../src/storage/parentReportDb.js';
 import {
-  addMonthlyCoursePlan, getOrCreatePlanSlot, addPlanSlotItem, setChildItemOverride,
+  addMonthlyCoursePlan, addPlanItems, setChildItemOverride,
   listPlanSlotsForPlan, listPlanSlotItems, listChildItemOverridesForPlan,
 } from '../../src/storage/monthlyPlanDb.js';
 import { blobToArrayBuffer, runRequest } from '../../src/storage/dbCore.js';
@@ -73,15 +73,12 @@ async function importParentReport(parsed, child, tier, period) {
 async function importMonthlyPlan(parsed) {
   if (!parsed.period) throw new Error('Word 裡讀不到月計畫的月份');
   const existing = await listChildren();
-  const slotsByTier = { ...parsed.slotsByTier };
   const resolved = parsed.children.map(pc => {
     const label = pc.name || '（未知姓名）';
     const matches = existing.filter(c => c.name === pc.name);
     if (matches.length !== 1) throw new Error(`「${label}」${matches.length ? '有多位同名幼兒' : '還不在系統裡'}，請先用 add_child 新增或改名後再匯入`);
     if (!pc.tier) throw new Error(`讀不出「${label}」的月齡階段`);
-    if (!(pc.tier in slotsByTier) && pc.slots?.length) slotsByTier[pc.tier] = pc.slots;
-    if (!(pc.tier in slotsByTier)) throw new Error(`找不到「${pc.tier}」的課程內容（${label}）`);
-    return { child: matches[0], tier: pc.tier, overrides: pc.overrides };
+    return { child: matches[0], tier: pc.tier, slots: pc.slots, overrides: pc.overrides };
   });
   if (!resolved.length) throw new Error('Word 裡沒有偵測到任何幼兒');
   const plan = await addMonthlyCoursePlan({
@@ -90,13 +87,12 @@ async function importMonthlyPlan(parsed) {
   });
   const itemIdsBySlotKey = new Map();
   for (const r of resolved) {
-    for (const slot of slotsByTier[r.tier] || []) {
-      const s = await getOrCreatePlanSlot({ planId: plan.id, tier: r.tier, weekIndex: slot.weekIndex, weekday: slot.weekday });
-      const ids = [];
-      for (const item of slot.items) {
-        ids.push((await addPlanSlotItem({ slotId: s.id, indicatorCode: item.indicatorCode, activityName: item.activityName, indicatorText: item.indicatorText, childId: r.child.id })).id);
-      }
-      itemIdsBySlotKey.set(`${r.child.id}:${slot.weekIndex}:${slot.weekday}`, ids);
+    const created = await addPlanItems({
+      planId: plan.id, tier: r.tier, childId: r.child.id,
+      rows: r.slots.flatMap(({ weekIndex, weekday, items }) => items.map(item => ({ ...item, weekIndex, weekday }))),
+    });
+    for (const slot of r.slots) {
+      itemIdsBySlotKey.set(`${r.child.id}:${slot.weekIndex}:${slot.weekday}`, created.splice(0, slot.items.length).map(item => item.id));
     }
   }
   for (const r of resolved) {
