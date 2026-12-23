@@ -1,5 +1,5 @@
 import { getIndicator, normalizeIndicatorCode } from '../data/indicators.js';
-import { addForm, addEntry, getForm, updateForm, listEntriesForForm } from '../storage/db.js';
+import { addForm, addEntries, getForm, updateForm, listEntriesForForm } from '../storage/db.js';
 import { getParentReport, listCoursePlanEntriesForReport, listCourseOccurrencesForEntry } from '../storage/parentReportDb.js';
 
 // "115年05月-115年08月" (min-max range) from a flat list of period strings, collapsing to a
@@ -132,9 +132,7 @@ export async function applyCoursePlanAggregation(plan) {
   } else {
     form = await addForm({ childId: plan.childId, tier: plan.tier, period: plan.period });
   }
-  for (const row of plan.targetRowsToWrite) {
-    await addEntry({ formId: form.id, indicatorCode: row.indicatorCode, date: row.date, status: row.status, note: row.note, activityName: row.activityName });
-  }
+  await addEntries(form.id, plan.targetRowsToWrite);
 
   return { form, skippedDuplicates: plan.totalSkippedDuplicates };
 }

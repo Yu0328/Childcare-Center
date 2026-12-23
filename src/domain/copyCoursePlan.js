@@ -1,7 +1,7 @@
 import { listChildren } from '../storage/db.js';
 import {
-  listParentReportsForChild, listCoursePlanEntriesForReport, addCoursePlanEntry, deleteCoursePlanEntry,
-  listCourseOccurrencesForEntry, addCourseOccurrence,
+  listParentReportsForChild, listCoursePlanEntriesForReport, addCoursePlanRows, deleteCoursePlanEntry,
+  listCourseOccurrencesForEntry,
   listDevelopmentRecordEntriesForReport, updateDevelopmentRecordEntry,
 } from '../storage/parentReportDb.js';
 
@@ -59,22 +59,16 @@ export async function copyCoursePlan({ targetReportId, sourceReportId }) {
   const oldEntries = await listCoursePlanEntriesForReport(targetReportId);
   const sourceEntries = await listCoursePlanEntriesForReport(sourceReportId);
 
-  const newIdByKey = new Map();
+  const rows = [];
   for (const source of sourceEntries) {
-    const entry = await addCoursePlanEntry({
-      reportId: targetReportId,
-      indicatorCode: source.indicatorCode,
-      activityName: source.activityName,
-      indicatorText: source.indicatorText,
-    });
+    const occurrences = await listCourseOccurrencesForEntry(source.id);
+    // ○／請假／更換課程 describe the source child, not this one — reset to the add form's defaults.
+    rows.push({ ...source, occurrences: occurrences.map(({ date, note }) =>
+      ({ date, note, status: 'developed', absent: false, courseChanged: false })) });
+  }
+  const newIdByKey = new Map();
+  for (const entry of await addCoursePlanRows(targetReportId, rows)) {
     if (!newIdByKey.has(rowKey(entry))) newIdByKey.set(rowKey(entry), entry.id);
-    for (const occurrence of await listCourseOccurrencesForEntry(source.id)) {
-      // ○／請假／更換課程 describe the source child, not this one — reset to the add form's defaults.
-      await addCourseOccurrence({
-        entryId: entry.id, date: occurrence.date, note: occurrence.note,
-        status: 'developed', absent: false, courseChanged: false,
-      });
-    }
   }
 
   const records = await listDevelopmentRecordEntriesForReport(targetReportId);

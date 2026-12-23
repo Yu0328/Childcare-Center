@@ -1,5 +1,5 @@
 import { addChild, listChildren } from '../storage/db.js';
-import { addMonthlyCoursePlan, getOrCreatePlanSlot, addPlanSlotItem, setChildItemOverride } from '../storage/monthlyPlanDb.js';
+import { addMonthlyCoursePlan, addPlanItems, setChildItemOverride } from '../storage/monthlyPlanDb.js';
 import { TIERS } from '../data/indicators.js';
 import { toRocDate } from '../export/rocDate.js';
 import { escapeHtml } from './escapeHtml.js';
@@ -202,16 +202,13 @@ async function renderAsync(container, { parsed, onCancel, onImported }) {
       // Every child gets their own copy of their tier's items (月計畫 items belong to one child).
       const itemIdsBySlotKey = new Map();
       for (const rc of resolvedChildren) {
-        for (const slot of slotsByTier[rc.tier] || []) {
-          const createdSlot = await getOrCreatePlanSlot({ planId: plan.id, tier: rc.tier, weekIndex: slot.weekIndex, weekday: slot.weekday });
-          const itemIds = [];
-          for (const item of slot.items) {
-            const created = await addPlanSlotItem({
-              slotId: createdSlot.id, indicatorCode: item.indicatorCode, activityName: item.activityName,
-              indicatorText: item.indicatorText, childId: rc.child.id,
-            });
-            itemIds.push(created.id);
-          }
+        const slots = slotsByTier[rc.tier] || [];
+        const created = await addPlanItems({
+          planId: plan.id, tier: rc.tier, childId: rc.child.id,
+          rows: slots.flatMap(({ weekIndex, weekday, items }) => items.map(item => ({ ...item, weekIndex, weekday }))),
+        });
+        for (const slot of slots) {
+          const itemIds = created.splice(0, slot.items.length).map(item => item.id);
           itemIdsBySlotKey.set(`${rc.child.id}:${slot.weekIndex}:${slot.weekday}`, itemIds);
         }
       }

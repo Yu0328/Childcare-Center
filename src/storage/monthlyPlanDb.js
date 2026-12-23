@@ -1,4 +1,4 @@
-import { runRequest, addRecord, putRecord, deleteRecord } from './dbCore.js';
+import { runRequest, addRecord, addRecords, putRecord, deleteRecord } from './dbCore.js';
 
 // Serializes concurrent async calls that share the same key, so each call's read only ever starts
 // after the previous call's write for that key has fully committed. Needed anywhere the UI can
@@ -93,6 +93,20 @@ export async function addPlanSlotItem({ slotId, indicatorCode = null, activityNa
   const record = { slotId, indicatorCode, activityName, indicatorText, uid, updatedAt };
   if (childId !== undefined) record.childId = childId;
   return addRecord('planSlotItems', record);
+}
+
+// Many new items for one child, each on its row's day, in at most two writes. Returns them in order.
+export async function addPlanItems({ planId, tier, childId, rows }) {
+  const keyOf = ({ weekIndex, weekday }) => `${weekIndex}:${weekday}`;
+  const slots = (await listPlanSlotsForPlan(planId)).filter(slot => slot.tier === tier);
+  const slotIds = new Map(slots.map(slot => [keyOf(slot), slot.id]).reverse()); // the first of two slots on a day wins
+  const missing = new Map(rows.filter(row => !slotIds.has(keyOf(row)))
+    .map(row => [keyOf(row), { planId, tier, weekIndex: row.weekIndex, weekday: row.weekday }]));
+  for (const slot of await addRecords('planSlots', [...missing.values()])) slotIds.set(keyOf(slot), slot.id);
+  return addRecords('planSlotItems', rows.map(row => ({
+    slotId: slotIds.get(keyOf(row)), indicatorCode: row.indicatorCode ?? null, activityName: row.activityName,
+    indicatorText: row.indicatorText ?? '', childId,
+  })));
 }
 
 export function itemVisibleToChild(item, childId) {

@@ -1,5 +1,5 @@
 import { findExistingChild } from '../domain/findExistingChild.js';
-import { addChild, listChildren, addForm, addEntry } from '../storage/db.js';
+import { addChild, listChildren, addForm, addEntries } from '../storage/db.js';
 import { TIERS } from '../data/indicators.js';
 import { toRocDate } from '../export/rocDate.js';
 import { escapeHtml } from './escapeHtml.js';
@@ -156,16 +156,7 @@ export function renderImportPreviewView(container, { parsed, onCancel, onImporte
 
       for (const [entryTier, tierEntries] of entriesByTier) {
         const form = await addForm({ childId: child.id, tier: entryTier, period, isNew: true });
-        for (const entry of tierEntries) {
-          await addEntry({
-            formId: form.id,
-            indicatorCode: entry.indicatorCode,
-            date: entry.date,
-            status: entry.status,
-            note: entry.note,
-            activityName: entry.activityName,
-          });
-        }
+        await addEntries(form.id, tierEntries);
       }
       onImported();
     } catch (err) {

@@ -1,4 +1,4 @@
-import { runRequest, addRecord, putRecord, deleteRecord, photoFromStored } from './dbCore.js';
+import { runRequest, addRecord, addOrderedRecords, putRecord, deleteRecord, photoFromStored } from './dbCore.js';
 import { validCaptionGroups, captionFields, captionGroupsAfterRemovingPhoto } from '../domain/highlightCaptions.js';
 
 export async function addParentReport({ childId, tier, period, isNew = false, uid, updatedAt }) {
@@ -93,6 +93,16 @@ export async function updateCourseOccurrence(id, changes) {
 
 export async function deleteCourseOccurrence(id) {
   await deleteRecord('courseOccurrences', id);
+}
+
+// Many course-plan entries, each with its `occurrences`, in two writes. Returns the entries in order.
+export async function addCoursePlanRows(reportId, rows) {
+  const entries = await addOrderedRecords('coursePlanEntries', rows.map(({ indicatorCode, activityName, indicatorText = '' }) =>
+    ({ reportId, indicatorCode, activityName, indicatorText })));
+  await addOrderedRecords('courseOccurrences', rows.flatMap(({ occurrences }, i) =>
+    occurrences.map(({ date, status, absent, courseChanged = false, note }) =>
+      ({ entryId: entries[i].id, date, status, absent, courseChanged, note }))));
+  return entries;
 }
 
 export async function addDevelopmentRecordEntry({

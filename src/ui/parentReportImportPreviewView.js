@@ -2,7 +2,7 @@ import { findExistingChild } from '../domain/findExistingChild.js';
 import { compressImage } from '../media/imagePreprocess.js';
 import { addChild, listChildren } from '../storage/db.js';
 import {
-  addParentReport, addCoursePlanEntry, addCourseOccurrence,
+  addParentReport, addCoursePlanRows,
   addDevelopmentRecordEntry, addBehaviorObservation, addHighlightEntry,
 } from '../storage/parentReportDb.js';
 import { DOMAINS, TIERS } from '../data/indicators.js';
@@ -163,15 +163,8 @@ export function renderParentReportImportPreviewView(container, { parsed, onCance
       const child = existingChild ?? (await addChild({ name, birthDate }));
       const report = await addParentReport({ childId: child.id, tier, period, isNew: true });
 
-      const entryIdByOriginalIndex = new Map();
-      for (const index of includedEntryIndexes) {
-        const source = parsed.coursePlanEntries[index];
-        const created = await addCoursePlanEntry({ reportId: report.id, indicatorCode: source.indicatorCode, activityName: source.activityName, indicatorText: source.indicatorText });
-        entryIdByOriginalIndex.set(index, created.id);
-        for (const occurrence of source.occurrences) {
-          await addCourseOccurrence({ entryId: created.id, ...occurrence });
-        }
-      }
+      const created = await addCoursePlanRows(report.id, includedEntryIndexes.map(index => parsed.coursePlanEntries[index]));
+      const entryIdByOriginalIndex = new Map(includedEntryIndexes.map((index, i) => [index, created[i].id]));
 
       for (const index of includedRecordIndexes) {
         const source = parsed.developmentRecordBlocks[index];

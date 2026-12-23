@@ -1,5 +1,5 @@
 import {
-  listPlanSlotsForPlan, listPlanSlotItems, getOrCreatePlanSlot, addPlanSlotItem, deletePlanSlotItem,
+  listPlanSlotsForPlan, listPlanSlotItems, addPlanItems, deletePlanSlotItem,
 } from '../storage/monthlyPlanDb.js';
 import { isPresetItem } from './monthlyCoursePlan.js';
 
@@ -34,12 +34,10 @@ export async function copyMonthlyPlan({ plan, targetChildId, sourceChildId }) {
   if (targetChildId === sourceChildId) return;
   const oldItems = await itemsWithSlotsOf(plan.id, targetChildId);
   const tier = plan.childTiers[targetChildId];
-  for (const { item, slot } of await itemsWithSlotsOf(plan.id, sourceChildId)) {
-    const targetSlot = await getOrCreatePlanSlot({ planId: plan.id, tier, weekIndex: slot.weekIndex, weekday: slot.weekday });
-    await addPlanSlotItem({
-      slotId: targetSlot.id, indicatorCode: item.indicatorCode, activityName: item.activityName,
-      indicatorText: item.indicatorText, childId: targetChildId,
-    });
-  }
+  const sourceItems = await itemsWithSlotsOf(plan.id, sourceChildId);
+  await addPlanItems({
+    planId: plan.id, tier, childId: targetChildId,
+    rows: sourceItems.map(({ item, slot }) => ({ ...item, weekIndex: slot.weekIndex, weekday: slot.weekday })),
+  });
   for (const { item } of oldItems) await deletePlanSlotItem(item.id);
 }

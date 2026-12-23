@@ -326,6 +326,16 @@ export async function addRecords(storeName, records) {
   return added;
 }
 
+// addRecords for stores whose lists sort by createdAt: one time for the whole batch would leave the
+// order up to each device's local ids, so each record is a millisecond after the one before.
+// A big batch ends a little ahead of the clock, so the next one starts after it, not inside it.
+let lastOrderedAt = 0;
+export async function addOrderedRecords(storeName, records) {
+  const start = Math.max(Date.now(), lastOrderedAt + 1);
+  lastOrderedAt = start + records.length - 1;
+  return addRecords(storeName, records.map((record, i) => ({ ...record, createdAt: new Date(start + i).toISOString() })));
+}
+
 export async function putRecord(storeName, record) {
   // Unlike addRecord, updatedAt is always overwritten: callers pass a spread of the existing
   // record, which would otherwise carry the old timestamp straight back in.

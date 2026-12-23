@@ -1,4 +1,4 @@
-import { runRequest, addRecord, putRecord, deleteRecord, activeDbName, deleteDatabase } from './dbCore.js';
+import { runRequest, addRecord, addOrderedRecords, putRecord, deleteRecord, activeDbName, deleteDatabase } from './dbCore.js';
 import { deleteParentReport, listParentReportsForChild } from './parentReportDb.js';
 import { listMonthlyCoursePlans, updateMonthlyCoursePlan, deleteChildItemOverridesForChild, deleteChildOnlyItemsForChild } from './monthlyPlanDb.js';
 
@@ -91,6 +91,12 @@ export async function addEntry({ formId, indicatorCode, date, status, note, acti
     formId, indicatorCode, date, status, note, activityName, uid, updatedAt,
     createdAt: createdAt || new Date().toISOString(),
   });
+}
+
+// addEntry for many rows of one form, all or nothing.
+export async function addEntries(formId, rows) {
+  return addOrderedRecords('entries', rows.map(({ indicatorCode, date, status, note, activityName }) =>
+    ({ formId, indicatorCode, date, status, note, activityName })));
 }
 
 export async function updateEntry(id, changes) {
