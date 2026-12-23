@@ -728,7 +728,7 @@ describe('monthlyPlanEditorView: child order', () => {
 
   async function saveAndWait(plan, expected) {
     q('[data-action="save-children"]').click();
-    await waitFor(async () => JSON.stringify(await savedOrder(plan.id)) === JSON.stringify(expected) && switchOrder().length === expected.length);
+    await waitFor(async () => JSON.stringify(await savedOrder(plan.id)) === JSON.stringify(expected) && JSON.stringify(switchOrder()) === JSON.stringify(expected));
   }
 
   beforeEach(async () => {
