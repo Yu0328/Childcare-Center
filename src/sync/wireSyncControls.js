@@ -355,6 +355,8 @@ export function wireSyncControls({
     }
   }
 
+  const signInHolds = () => auth.isTokenValid() && engine.getStatus().error !== 'AUTH_EXPIRED';
+
   async function signOutFlow() {
     if (flowRunning) return;
     flowRunning = true;
@@ -365,7 +367,7 @@ export function wireSyncControls({
       endFlow();
     }
     if (next === 'resync') {
-      if (auth.isTokenValid() && engine.getStatus().error !== 'AUTH_EXPIRED') return syncNow();
+      if (signInHolds()) return syncNow();
       return signInFlow();
     }
   }
@@ -379,10 +381,11 @@ export function wireSyncControls({
     const unsynced = await countUnsynced(activeDbName());
     let clear = false;
     if (unsynced > 0) {
+      const relogin = signInHolds() ? '' : '重新登入';
       const answer = await ask({
-        message: `還有 ${unsynced} 筆資料沒同步，要先重新登入同步嗎？`,
+        message: `還有 ${unsynced} 筆資料沒同步，要先${relogin}同步嗎？`,
         buttons: [
-          { label: '重新登入並同步', value: 'resync', primary: true },
+          { label: relogin ? '重新登入並同步' : '立即同步', value: 'resync', primary: true },
           { label: '仍要登出', value: 'signOut' },
           { label: '取消', value: 'cancel' },
         ],

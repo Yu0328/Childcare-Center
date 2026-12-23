@@ -609,11 +609,24 @@ describe('wireSyncControls', () => {
       await vi.waitFor(() => expect(ask).toHaveBeenCalled());
 
       const [{ message, buttons }] = ask.mock.calls[0];
-      expect(message).toBe('還有 1 筆資料沒同步，要先重新登入同步嗎？');
-      expect(buttons.map(b => b.label)).toEqual(['重新登入並同步', '仍要登出', '取消']);
+      expect(message).toBe('還有 1 筆資料沒同步，要先同步嗎？');
+      expect(buttons.map(b => b.label)).toEqual(['立即同步', '仍要登出', '取消']);
       await ask.mock.results[0].value;
       await vi.waitFor(() => expect(page.controls.isBusy()).toBe(false));
       expect(signOut).not.toHaveBeenCalled();
+    });
+
+    it('登入已失效時，登出提示才說要重新登入', async () => {
+      const ask = fakeAsk(['cancel']);
+      let valid = true;
+      await signInFromChoice('s1', { ask, auth: { isTokenValid: () => valid } });
+      await addChild({ name: 'A的幼兒', birthDate: '2024-01-01' });
+      valid = false;
+      syncSlot.querySelector('[data-action="sync-sign-out"]').click();
+      await vi.waitFor(() => expect(ask).toHaveBeenCalled());
+      const [{ message, buttons }] = ask.mock.calls[0];
+      expect(message).toBe('還有 1 筆資料沒同步，要先重新登入同步嗎？');
+      expect(buttons[0].label).toBe('重新登入並同步');
     });
 
     it('登出並清除要二次確認，取消就什麼都不刪', async () => {

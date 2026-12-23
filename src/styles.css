@@ -1113,9 +1113,11 @@ button {
   margin: 0;
   line-height: 1.6;
 }
+.form-popup__close + .install-dialog__body > :first-child {
+  padding-right: 2.2rem; /* clears the × button */
+}
 .install-dialog__title {
   margin: 0;
-  padding-right: 2.2rem; /* clears the × button */
   font-size: 1.15rem;
 }
 .install-dialog__note {

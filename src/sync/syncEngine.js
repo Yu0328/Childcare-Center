@@ -1,6 +1,6 @@
 import { newUid, runRequest, putRecord, syncStateWriteCount } from '../storage/dbCore.js';
 import {
-  readSyncState, writeSyncState, deleteSyncState, bindSyncStateToFolder,
+  readSyncState, writeSyncState, writeSyncStates, deleteSyncState, bindSyncStateToFolder,
   listTombstones, deleteTombstone, purgeExpiredTombstones, takeListingMark, writeListingMark,
 } from '../storage/syncStateDb.js';
 import { readLocalSnapshot, applyRemoteRecord, addRemoteRecords, deleteLocalByUid, adoptUid } from './localSnapshot.js';
@@ -185,8 +185,10 @@ export function createSyncEngine({
       local: snapshot.records, cloud: cloudRecords, state, tombstones: await listTombstones(),
     });
     let plan = await makePlan();
+    // Deleted on both sides: what is left is a sync record of nothing, which would count as unsynced for good.
+    const goneBothSides = [...recordState.keys()].filter(uid => !snapshot.records.has(uid) && !cloudRecords.has(uid));
     // Nothing is deleted here on the word of the change feed alone: start over with a full listing.
-    if (partial && plan.localDeletes.length + plan.editedHereDeletedThere.length > 0) {
+    if (partial && plan.localDeletes.length + plan.editedHereDeletedThere.length + goneBothSides.length > 0) {
       drive.forgetListing();
       return runOnce();
     }
@@ -395,15 +397,24 @@ export function createSyncEngine({
       await deleteSyncState(uid);
     }
 
-    // Records already identical on both sides still need a base row, or the next sync with a
-    // one-sided edit would see "no base" and escalate it to a conflict.
+    for (const uid of goneBothSides) await deleteSyncState(uid);
+
+    // Records already identical on both sides still need a current base row (both devices may have
+    // made the same change, such as filling in createdAt), or the next one-sided edit would be
+    // escalated to a conflict and signing out would count them as unsynced.
+    const settled = [];
     for (const uid of plan.upToDate) {
-      const stateRow = state.get(uid);
-      if (stateRow && stateRow.base) continue;
-      const entry = snapshot.records.get(uid);
       const cloudEntry = cloudRecords.get(uid);
-      if (entry && cloudEntry) await persistBase(uid, entry.store, entry.payload, cloudEntry.fileId, cloudNow);
+      const stateRow = state.get(uid);
+      if (stateRow?.base && stateRow.hash === cloudEntry.hash) continue;
+      const entry = snapshot.records.get(uid);
+      // An edit saved during this sync isn't what the cloud holds: left for the next one.
+      if (entry?.hash !== cloudEntry.hash) continue;
+      settled.push({
+        uid, store: entry.store, hash: entry.hash, base: entry.payload, fileId: cloudEntry.fileId, syncedAt: cloudNow,
+      });
     }
+    await writeSyncStates(settled);
 
     // --- photos ---
     state = await currentState();
