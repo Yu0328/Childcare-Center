@@ -1145,6 +1145,50 @@ button {
 .install-dialog__actions {
   justify-content: flex-end;
 }
+/* Account prompts (askChoice): a small centered card; buttons keep their natural size and wrap whole. */
+.account-prompt:modal {
+  width: min(86vw, 320px);
+  outline: none;
+}
+.account-prompt .install-dialog__body [data-message] {
+  padding: 0.9rem 1.2rem 0; /* clears the × button */
+  font-size: 1.05rem;
+  font-weight: 600;
+  text-align: center;
+  text-wrap: balance;
+}
+.account-prompt .install-dialog__actions {
+  display: grid;
+  grid-template-columns: auto auto;
+  justify-content: center;
+  border-top: none;
+}
+.account-prompt .install-dialog__actions .btn {
+  justify-content: center;
+  min-width: 6em; /* under 仍要登出's own width, so 取消 lines up below it */
+  white-space: nowrap;
+}
+.account-prompt .install-dialog__actions .btn:only-child {
+  grid-column: 1 / -1;
+}
+/* A third answer (登出並清除, or 取消 after two others) is a line of text under the two buttons. */
+.account-prompt .btn--primary ~ .btn--danger {
+  grid-column: 1 / -1;
+  justify-self: center;
+  order: 1;
+  padding-inline: 0; /* only the words can be tapped */
+  background: none;
+  font-size: 0.88rem;
+}
+/* Only the words can be tapped; the margin is .btn's side padding, so they sit right under 登出. */
+.account-prompt .install-dialog__actions .btn--ghost ~ .btn--ghost {
+  grid-column: 2;
+  justify-self: end;
+  min-width: 0;
+  margin-right: 1.1em;
+  padding-inline: 0;
+  background: none;
+}
 
 .form-popup__close {
   /* Mobile-only: on mobile this is the modal dialog's only close affordance besides

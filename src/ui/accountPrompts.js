@@ -5,7 +5,8 @@ import { lockBodyScroll, unlockBodyScroll, closeOnBackdropClick } from './formPo
 export function askChoice({ title, message, buttons }) {
   return new Promise((resolve) => {
     const dialog = document.createElement('dialog');
-    dialog.className = 'form-popup form-popup--wide install-dialog';
+    dialog.className = 'form-popup install-dialog account-prompt';
+    dialog.tabIndex = -1;
     dialog.innerHTML = `
       <button type="button" class="form-popup__close" data-action="close-form-popup" aria-label="關閉">×</button>
       <div class="entry-form install-dialog__body">
@@ -39,6 +40,7 @@ export function askChoice({ title, message, buttons }) {
       resolve(result);
     });
     dialog.showModal();
+    dialog.focus(); // otherwise the × opens focused, with a ring around it
     lockBodyScroll();
   });
 }
