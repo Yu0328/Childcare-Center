@@ -81,7 +81,8 @@ describe('登入畫面的上次登入名字', () => {
     localStorage.setItem(SYNC_NAME_KEY, '小明');
     const c = document.createElement('div');
     renderSignInChoiceView(c, { onGoogle: () => {}, onGuest: () => {} });
-    expect(c.querySelector('[data-action="sign-in-google"] .type-select__title').textContent).toBe('使用 Google 登入（小明）');
+    expect(c.querySelector('[data-action="sign-in-google"] .type-select__title').textContent).toBe('使用 Google 登入');
+    expect(c.querySelector('[data-google-name]').textContent).toBe('小明');
   });
 
   it('沒有名字就維持原標題', () => {
@@ -89,5 +90,6 @@ describe('登入畫面的上次登入名字', () => {
     const c = document.createElement('div');
     renderSignInChoiceView(c, { onGoogle: () => {}, onGuest: () => {} });
     expect(c.querySelector('[data-action="sign-in-google"] .type-select__title').textContent).toBe('使用 Google 登入');
+    expect(c.querySelector('[data-google-name]')).toBeNull();
   });
 });

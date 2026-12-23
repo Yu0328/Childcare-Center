@@ -35,7 +35,8 @@ export function renderSignInChoiceView(container, { onGoogle, onGuest }) {
         <button type="button" class="type-select__option type-select__option--brand" data-action="sign-in-google">
           <span class="type-select__icon">${GOOGLE_ICON}</span>
           <span class="type-select__text">
-            <span class="type-select__title" data-google-title></span>
+            <span class="type-select__title">使用 Google 登入</span>
+            <span class="sign-in-choice__name" data-google-name></span>
             <span class="type-select__desc">跨裝置自動同步資料</span>
           </span>
           <span class="type-select__go" aria-hidden="true">${CHEVRON}</span>
@@ -53,7 +54,8 @@ export function renderSignInChoiceView(container, { onGoogle, onGuest }) {
     </div>
   `;
 
-  container.querySelector('[data-google-title]').textContent = lastName ? `使用 Google 登入（${lastName}）` : '使用 Google 登入';
+  const nameEl = container.querySelector('[data-google-name]');
+  if (lastName) nameEl.textContent = lastName; else nameEl.remove();
   const googleButton = container.querySelector('[data-action="sign-in-google"]');
   const guestButton = container.querySelector('[data-action="continue-guest"]');
   const errorEl = container.querySelector('[data-error]');
